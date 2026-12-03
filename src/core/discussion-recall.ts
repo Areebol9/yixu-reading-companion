@@ -1,4 +1,5 @@
-import { normalize } from './books.ts';
+import { mergeRanges, normalize } from './books.ts';
+import { chatTextForDiscussion, validReplyRange } from './chat-presentation.ts';
 import { chatAllowsMemory,isEvidenceAllowed } from './context.ts';
 import { recallTerms } from './recall.ts';
 import type { Book, Chat, DiscussionQuery, Range, State } from './types.ts';
@@ -24,23 +25,26 @@ export function parseDiscussionQuery(raw: unknown): DiscussionQuery {
 
 /** Actual utterances, not a generated recollection. Permission precedes matching,
  * count and paging; old unlabelled multi-partner records are not attributed. */
-export function searchDiscussions(state: State, book: Book, request: DiscussionQuery, extra: Range[] = []) {
+export function searchDiscussions(state: State, book: Book, request: DiscussionQuery, extra: Range[] = [], sharedOnly=false) {
   const allowed = state.chats.filter(c => c.presentation!=='paragraph' && c.bookId === book.id && chatBelongsToPartner(state, c) && chatAllowsMemory(state,c) && !c.excluded && !c.outdatedBy && !c.replacedBy && !c.futureGrant && c.delivery !== 'pending' && (!c.publication || c.publication.status === 'published') && (!c.readingReaction || c.readingReaction.status === 'delivered') && isEvidenceAllowed(book, c.evidence, extra));
   const query = normalize(request.query ?? ''), terms = recallTerms(query);
   const ranked = allowed.map(chat => {
-    const text = normalize(chat.text), words = recallTerms(text);
+    const text = normalize(sharedOnly?chatTextForDiscussion(chat):chat.text), words = recallTerms(text);
     let score = query && text.includes(query) ? 2 : 0;
     for (const term of terms) if (words.has(term)) score += 1 / Math.max(1, terms.size);
-    return { chat, score };
-  }).filter(x => request.chatId ? x.chat.id === request.chatId : !query || x.score > 0)
+    return { chat, score, available:!!text };
+  }).filter(x => x.available&&(request.chatId ? x.chat.id === request.chatId : !query || x.score > 0))
     .sort((a, b) => b.score - a.score || b.chat.createdAt - a.chat.createdAt || a.chat.id.localeCompare(b.chat.id));
   const items: { chat: Chat; text: string; textStart: number; textEnd: number; nextTextStart?: number }[] = [];
   let offset = request.offset ?? 0, remaining = 4000;
   while (offset < ranked.length && remaining > 0 && items.length < 6) {
-    const chat = ranked[offset++].chat, start = request.chatId ? request.textStart ?? 0 : 0;
-    if (start >= chat.text.length) continue;
-    const end = Math.min(chat.text.length, start + Math.min(remaining, request.chatId ? 4000 : 1400));
-    items.push({ chat, text: chat.text.slice(start, end), textStart: start, textEnd: end, nextTextStart: end < chat.text.length ? end : undefined });
+    const chat = ranked[offset++].chat, from = request.chatId ? request.textStart ?? 0 : 0;
+    const ranges=sharedOnly&&chat.chatDisplay?mergeRanges((chat.presentationReceipt?.visibleRanges??[]).filter(range=>validReplyRange(chat.text,range))):[{start:0,end:chat.text.length}];
+    const at=ranges.findIndex(range=>range.end>from);
+    if(at<0)continue;
+    const range=ranges[at],start=Math.max(from,range.start);
+    const end = Math.min(range.end, start + Math.min(remaining, request.chatId ? 4000 : 1400));
+    items.push({ chat, text: chat.text.slice(start, end), textStart: start, textEnd: end, nextTextStart: end < range.end ? end : ranges[at+1]?.start });
     remaining -= end - start;
   }
   return { items, total: ranked.length, nextOffset: !request.chatId && offset < ranked.length ? offset : undefined };

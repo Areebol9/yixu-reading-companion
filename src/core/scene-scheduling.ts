@@ -1,10 +1,10 @@
-import {chapterAt,chapterContentEnd,covers,mergeRanges} from './books.ts';
+import {chapterAt,chapterContentEnd,covers,mergeRanges,subtractRanges} from './books.ts';
 import type {Book,Range,SceneOpportunity,State} from './types.ts';
 import {alignOriginalParagraphRanges,originalParagraphRanges,selectOriginalParagraphRanges} from './original-paragraphs.ts';
 
 /** Shared with the reader's existing window setting; never inferred from a scroll fragment. */
 export const DEFAULT_READING_WINDOW_CHARS=1400;
-type SceneSchedulingOptions={windowChars?:number;flush?:boolean};
+type SceneSchedulingOptions={windowChars?:number;flush?:boolean;ownedRanges?:Range[]};
 const readingWindowChars=(value:number|undefined)=>value!==undefined&&Number.isSafeInteger(value)&&value>0?value:DEFAULT_READING_WINDOW_CHARS;
 const limitedAutomaticRequests=(state:State)=>state.partners.find(partner=>partner.id===state.partnerId)?.preferences?.limitAutomaticRequests!==false;
 
@@ -13,19 +13,25 @@ export function nextSceneOpportunity(state:State,book:Book,visible:Range[],avail
   const last=visible.at(-1);if(!last)return;
   const first=mergeRanges(available)[0];if(!first)return;
   const chapter=chapterAt(book,first.start),endOfContent=chapterContentEnd(book,chapter),currentChapter=chapterAt(book,Math.max(last.start,last.end-1));
-  const known=mergeRanges(book.known.map(r=>({start:Math.max(r.start,chapter.start),end:Math.min(r.end,chapter.end)})).filter(r=>r.end>r.start));
+  // Saved permission can extend beyond this pass through the page. Passage
+  // completion needs both that permission and the live observation boundary.
+  const reached=Math.min(chapter.end,last.end);
+  const known=mergeRanges(book.known.map(r=>({start:Math.max(r.start,chapter.start),end:Math.min(r.end,reached)})).filter(r=>r.end>r.start));
   const observations=book.sceneObserved?.find(o=>o.partnerId===state.partnerId)?.ranges??(book.sceneObserved?[]:known);
   const observed=mergeRanges(observations.flatMap(o=>known.map(k=>({start:Math.max(o.start,k.start),end:Math.min(o.end,k.end)}))).filter(r=>r.end>r.start));
   const seen=observed.reduce((n,r)=>n+r.end-r.start,0);
-  const fresh=available.map(range=>({start:Math.max(range.start,chapter.start),end:Math.min(range.end,chapter.end)})).filter(range=>range.end>range.start);
+  const fresh=available.map(range=>({start:Math.max(range.start,chapter.start),end:Math.min(range.end,reached)})).filter(range=>range.end>range.start);
   if(!fresh.length)return;
-  const complete=alignOriginalParagraphRanges(book,fresh,book.known);
+  // The source may be known while its judgment is already owned. Carry that
+  // fence through both alignment steps so a residual edge cannot reclaim it.
+  const unowned=subtractRanges(known,options.ownedRanges??[]);
+  const complete=alignOriginalParagraphRanges(book,fresh,unowned);
   if(!complete.length)return;
   const windowChars=readingWindowChars(options.windowChars),limited=limitedAutomaticRequests(state),reachedEnd=complete.at(-1)!.end>=endOfContent;
   // Retain earlier observed paragraphs after scrolling away. A chapter exit or
   // its actual end releases the remainder without granting any skipped text.
   if(limited&&!options.flush&&!reachedEnd&&chapter.index===currentChapter.index&&complete.reduce((sum,range)=>sum+range.end-range.start,0)<windowChars)return;
-  const ranges=selectOriginalParagraphRanges(book,complete,limited?windowChars:4000,book.known);
+  const ranges=selectOriginalParagraphRanges(book,complete,limited?windowChars:4000,unowned);
   if(!ranges.length)return;
   const end=ranges.at(-1)!.end,atEnd=end>=endOfContent;
   return{ranges,opportunity:{chapterIndex:chapter.index,slot:atEnd?'end':end,position:end,seenChars:seen}};

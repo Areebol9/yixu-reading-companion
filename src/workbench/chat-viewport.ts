@@ -1,10 +1,11 @@
 type Viewport={scrollTop:number;scrollHeight:number;clientHeight:number};
 type Position={top:number;following:boolean;ids:string[];pending:Set<string>};
+export const atChatBottom=(view:Viewport)=>view.scrollHeight-view.clientHeight-view.scrollTop<=1;
 export function createChatViewport(){
   const positions=new Map<string,Position>();let current:Position|undefined,key='';
   const align=(view:Viewport)=>{if(current)view.scrollTop=current.following?view.scrollHeight:current.top;};
   return{
-    following(){return current?.following??true;},
+    following(scope=key){return positions.get(scope)?.following??true;},
     pause(view:Viewport){if(current){current.top=view.scrollTop;current.following=false;}},
     shift(delta:number){if(current&&!current.following)current.top=Math.max(0,current.top+delta);},
     update(nextKey:string,ids:string[],view:Viewport,visible:boolean){
@@ -16,7 +17,7 @@ export function createChatViewport(){
       if(visible){align(view);if(current.following)current.pending.clear();}
       return current.pending.size;
     },
-    scroll(view:Viewport,user=true){if(current){current.top=view.scrollTop;if(user)current.following=view.scrollHeight-view.clientHeight-view.scrollTop<=48;if(current.following)current.pending.clear();}return current?.pending.size??0;},
+    scroll(view:Viewport,user=true){if(current){current.top=view.scrollTop;if(user)current.following=atChatBottom(view);if(current.following)current.pending.clear();}return current?.pending.size??0;},
     latest(view:Viewport){if(current){current.following=true;current.pending.clear();align(view);}return 0;},
   };
 }

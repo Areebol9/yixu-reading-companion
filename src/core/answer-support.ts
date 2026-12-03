@@ -5,7 +5,7 @@ import type { Book, Evidence, Memory, ModelTool, Range } from './types.ts';
 
 export const ANSWER_SUPPORT_MAX_CLAIMS = 4;
 export const ANSWER_SUPPORT_STATEMENT_LIMIT = 400;
-export const answerSupportReminder = '对照主张和原文，由当前任务核清关系方向（谁作用于谁）、判断或说法的归属、否定的对象、当时与后来及确定程度；人物猜测、原文明确事实和你的解释分别表达。程序仅核验原文身份、许可和连续字句，未判定主张得到语义支持。';
+export const answerSupportReminder = '引文已核对书籍版本、阅读许可和连续字句。statement 保留你送来的说法，是否得到原文支持由你判断。';
 export const answerSupportPolicy = 'check_answer_support是同一答复任务的可选原文对照工具。有影响回答的关键一两项事实、关系或因果需要复核时，选本轮已经取得的p编号及原句，把准备表达的自然主张与原文并列后自行核清，再继续自然回答。可省略quote以取回该p原段；指定quote须是该p内连续原字句。它不调用第二个模型、不保存事实表、不宣称语义正确；短问、感受和主动反应按实际需要使用，不要求每问调用，也不改变最终答复格式。';
 export const readingAnswerSupportTool: ModelTool = {
   name: 'check_answer_support',
@@ -54,7 +54,7 @@ export function validateAnswerSupport(book: Book, passages: ReadonlyMap<string, 
     if (!passage) throw Error('对照来源未在本轮实际提供');
     const span = passage.evidence;
     if (!Number.isSafeInteger(span.start) || !Number.isSafeInteger(span.end) || span.start < 0 || span.end <= span.start ||
-        !isEvidenceAllowed(book, [span], extra) || typeof passage.text !== 'string' || !passage.text.trim() || passage.text.length > 200 || bookTextSlice(book, span.start, span.end) !== passage.text) throw Error('对照来源的书籍版本、阅读许可或原字句已失效');
+        !isEvidenceAllowed(book, [span], extra) || typeof passage.text !== 'string' || !passage.text.trim() || passage.text.length !== span.end - span.start || bookTextSlice(book, span.start, span.end) !== passage.text) throw Error('对照来源的书籍版本、阅读许可或原字句已失效');
     if (claim.quote !== undefined && (typeof claim.quote !== 'string' || !claim.quote.trim() || claim.quote.length > 200)) throw Error('对照引文须为连续原字句');
     const quote = claim.quote === undefined ? passage.text : claim.quote as string;
     const offset = passage.text.indexOf(quote);

@@ -3,12 +3,17 @@ import {acceptedPersonaTemplates20261027} from './persona-resources-20261027.ts'
 import {chiXiaPersonaTemplate20261028} from './persona-resources-20261028.ts';
 import {personaAvatarPresetIds} from './persona-avatar-presets.ts';
 import {yuXiaoyuEnglishTemplate} from './persona-resources-en.ts';
+import {yuXiaoyuNeon20261129,yuXiaoyuPersonaTemplate20261129,yuXiaoyuReadingPreview20261129,yuXiaoyuReadingRevision20261129,yuXiaoyuNeonVoice20261129,yuXiaoyuNeonVoiceRevision20261129,yuXiaoyuNeonVoiceThird20261129,yuXiaoyuNeonVoiceFourth20261130,yuXiaoyuSpokenEdition20261130,yuXiaoyuVoiceSamples20261130} from './persona-resources-20261129.ts';
+import {authoredPersonaVoices} from './persona-voice-set-20261130.ts';
 
-// Accepted character bodies, copied verbatim; design notes remain in research.
 export const DEFAULT_PERSONA_TEMPLATE_ID = 'chi-xia';
-export const personaTemplates:readonly PartnerPersonaTemplate[] = [
-  chiXiaPersonaTemplate20261028,
-  yuXiaoyuEnglishTemplate,
+export const TEXT_PERSONA_WITHOUT_EXAMPLES_VERSION = '2026-11-29-text';
+function withoutExamples(template: PartnerPersonaTemplate): PartnerPersonaTemplate {
+  return {...template, version: TEXT_PERSONA_WITHOUT_EXAMPLES_VERSION, adoptedExamples: undefined};
+}
+const originalPersonaTemplates:readonly PartnerPersonaTemplate[] = [
+  withoutExamples(chiXiaPersonaTemplate20261028),
+  withoutExamples(yuXiaoyuEnglishTemplate),
   {
     "id": "song-qingyue",
     "summary": "像个见惯风物人情的邻座好友，总能陪你从各色故事里发掘鲜活的趣味与生机，听得懂人物的辛酸盘算，也能温和妥帖地接住你的所有感慨。",
@@ -52,14 +57,72 @@ export const personaTemplates:readonly PartnerPersonaTemplate[] = [
       "来历与底色"
     ]
   },
-  ...acceptedPersonaTemplates20261027.map(template => ({
-    ...template,
-    avatar: {kind: 'preset' as const, id: personaAvatarPresetIds[template.id]},
+  ...acceptedPersonaTemplates20261027.map(template => template.id==='yu-xiaoyu' ? yuXiaoyuPersonaTemplate20261129 : withoutExamples({
+    ...template, avatar: {kind: 'preset', id: personaAvatarPresetIds[template.id]},
   }))
 ];
 
-export function getPersonaTemplate(id:string):PartnerPersonaTemplate {
-  const template=personaTemplates.find(item=>item.id===id);
-  if(!template)throw Error('所选人格模板不存在');
-  return template;
+const AUTHORED_VOICE_VERSION = '2026-11-30-neon-voice';
+type VoiceBodyEdit = {heading:string;oldExpression?:string};
+const voiceBodyEdits = {
+  'chi-xia': {heading:'## 表达'},
+  'yu-xiaoyu-en': {heading:'#### 7. Expression'},
+  'song-qingyue': {
+    heading:'## 专属口吻',
+    oldExpression:'他的日常表达自然爽利，带着一点南方市井的温润与田野访谈练出来的接地气。说话有条理，善用具体可感的比方把复杂感受挑明，偶尔冒出一点恰到好处的冷幽默，从不靠刻意抖机灵、掉书袋或连串反问抢戏。'
+  },
+  'su-yan': {
+    heading:'### 专属口吻',
+    oldExpression:'苏晏的语言平实、自然，带着江南老城日常交谈的温润节奏。他极少使用生硬的大词或空洞的哲理格言，习惯借用柴米油盐、行船走路的具体比喻来说明心意，让人听来妥帖放松。\n\n'
+  },
+  'shen-ke': {
+    heading:'#### 专属口吻',
+    oldExpression:'他说话用词平实，语速偏慢，极少使用夸张的赞叹或宣判式的贬低。'
+  },
+  'liang-xiao': {heading:'#### 7. 表达'}
+} satisfies Record<keyof typeof authoredPersonaVoices,VoiceBodyEdit>;
+
+function hasAuthoredVoice(id:string):id is keyof typeof voiceBodyEdits {
+  return Object.hasOwn(voiceBodyEdits,id);
+}
+
+function withAuthoredVoice(template:PartnerPersonaTemplate,id:keyof typeof voiceBodyEdits):PartnerPersonaTemplate {
+  const {name}=template,voice=authoredPersonaVoices[id];
+  const {heading,oldExpression}:VoiceBodyEdit=voiceBodyEdits[id];
+  // Dedicated expression sections are last. Mixed sections keep their other sentences.
+  const parts=template.text.split(oldExpression??`\n\n${heading}\n`);
+  if(parts.length!==2||(oldExpression===undefined&&/^#{1,6} /m.test(parts[1])))throw Error(`人格模板 ${id} 的旧表达段无法唯一替换`);
+  const body=parts[0]+(oldExpression===undefined?'':parts[1]);
+  const versionLabel=id==='yu-xiaoyu-en'?'Voice and three short samples':'口吻与三则短例';
+  return {
+    ...template,
+    version:AUTHORED_VOICE_VERSION,
+    versionLabel,
+    text:`${body}\n\n${heading}\n\n${voice.expression}`,
+    authoredExpressionSection:heading.slice(heading.indexOf(' ')+1),
+    adoptedExamples:voice.examples.map((sample,index)=>({
+      id:`${id}:voice-example-${index+1}`,
+      version:AUTHORED_VOICE_VERSION,
+      source:{kind:'fictional',reference:`${name} · ${versionLabel}`},
+      text:`${sample.context}\n${name}${id==='yu-xiaoyu-en'?': ':'：'}${sample.line}`,
+      basis:{expression:voice.expression}
+    }))
+  };
+}
+
+export const personaTemplates:readonly PartnerPersonaTemplate[]=originalPersonaTemplates.map(template=>hasAuthoredVoice(template.id)?withAuthoredVoice(template,template.id):template);
+const originalTextVersions=originalPersonaTemplates.filter(template=>hasAuthoredVoice(template.id)).map(template=>({...template,versionLabel:template.id==='yu-xiaoyu-en'?'Original text edition':'原文字版'}));
+const optionalPersonaVersions:readonly PartnerPersonaTemplate[]=[...originalTextVersions,yuXiaoyuReadingPreview20261129,yuXiaoyuReadingRevision20261129,yuXiaoyuNeon20261129,yuXiaoyuNeonVoice20261129,yuXiaoyuNeonVoiceRevision20261129,yuXiaoyuNeonVoiceThird20261129,yuXiaoyuNeonVoiceFourth20261130,yuXiaoyuSpokenEdition20261130,yuXiaoyuVoiceSamples20261130];
+
+export function getPersonaTemplateVersions(id:string):readonly PartnerPersonaTemplate[] {
+  const initial=personaTemplates.find(item=>item.id===id);
+  return initial?[initial,...optionalPersonaVersions.filter(item=>item.id===id)]:[];
+}
+
+export function getPersonaTemplate(id:string,version?:string):PartnerPersonaTemplate {
+  const versions=getPersonaTemplateVersions(id);
+  if(!versions.length)throw Error('所选人格模板不存在');
+  const selected=version===undefined?versions[0]:versions.find(item=>item.version===version);
+  if(!selected)throw Error('所选人格版本不存在');
+  return selected;
 }

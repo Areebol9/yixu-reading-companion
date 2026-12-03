@@ -28,7 +28,7 @@ export interface WorkbenchEnvironment {
   createHarness(archiveId: string): AgentRunner & {dispose?(): Promise<void>};
   createFactReviewer?(runner:AgentRunner):import('../core/agent-review-port.ts').AgentFactReviewer;
   initializeEngine?(archiveId:string,engine:import('../core/engine.ts').ReadingEngine):Promise<void>;
-  bridge<T>(method: string, input?: unknown, signal?: AbortSignal,onStream?:(delta:import('../core/provider-stream.ts').ModelStreamDelta)=>void): Promise<T>;
+  bridge<T>(method: string, input?: unknown, signal?: AbortSignal,onStream?:(delta:import('../core/provider-stream.ts').ModelStreamDelta)=>void,onActivity?:import('../core/provider-stream.ts').ModelTransportObserver): Promise<T>;
   initialArchiveId?: string;
   fixedArchiveId?:string;
   browserEvents: boolean;

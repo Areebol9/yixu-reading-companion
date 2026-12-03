@@ -29,9 +29,9 @@ export class WorkbenchEvents {
   this.data.timings[chatId]={chatId,questionId,readyAt,...(action?.domain===this.clockDomain?{actionStartedAt:action.at}:{})};this.data.readyDomains[chatId]=this.clockDomain;
   this.add('reply','答复已由核心放行',{chatId,detail:'页面实际可见时间尚未采集'});
  }
- visible(chatId:string,start?:number,end?:number){
+ visible(chatId:string,start?:number,end?:number,observedAt=this.clock()){
   const timing=this.data.timings[chatId];if(!timing||timing.visibleAt!==undefined)return false;
-  timing.visibleAt=this.clock();if(start!==undefined&&end!==undefined&&end>start)timing.visibleRange={start,end};
+  timing.visibleAt=observedAt;if(start!==undefined&&end!==undefined&&end>start)timing.visibleRange={start,end};
   const action=timing.questionId?this.data.questions[timing.questionId]:undefined;
   if(action?.domain===this.clockDomain&&this.data.readyDomains[chatId]===this.clockDomain)timing.firstVisibleMs=Math.max(0,timing.visibleAt-action.at);
   this.add('visible','答复实际进入可见区域',{chatId,elapsedMs:timing.firstVisibleMs});return true;

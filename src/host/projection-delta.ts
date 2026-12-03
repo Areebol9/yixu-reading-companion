@@ -21,7 +21,11 @@ export function diffProjection(before:any,after:any):ProjectionDelta{
   };
   for(const key of new Set([...Object.keys(before),...Object.keys(after)])){
     if(key==='app')continue;
-    if(key==='events'){
+    if(key==='page'&&before.page&&after.page&&['bookId','version','start','end'].every(name=>before.page[name]===after.page[name])){
+      // Scrolling changes view metadata, not the immutable page body. Compare
+      // fields directly so a position update never serializes/resends all text.
+      for(const name of new Set([...Object.keys(before.page),...Object.keys(after.page)]))field(['page',name],before.page[name],after.page[name]);
+    }else if(key==='events'){
       const a=before.events??[],b=after.events??[];
       if(a===b)continue;
       if(b.length>=a.length&&a.every((item:any,index:number)=>item===b[index])){if(b.length>a.length)patch.append.push({path:[key],values:b.slice(a.length)});}

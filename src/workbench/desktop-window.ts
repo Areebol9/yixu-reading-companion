@@ -2,10 +2,19 @@ import {useEffect,useState} from 'react';
 import type {AutoReadingSettings} from './contract.ts';
 
 export type DesktopWindowState={visible:boolean;focused:boolean;minimized?:boolean;developerMode:boolean;readingProjectOpen?:boolean;switching?:boolean};
+export type DesktopAppearance={theme:string;illustrations:boolean};
+export type ApplicationMenuGroup='file'|'view';
 export interface YixuDesktop {
+  integratedTitleBar?:boolean;
+  popupApplicationMenu?(group:ApplicationMenuGroup,x:number,y:number):Promise<void>;
+  onApplicationSettingsRequested?(listener:()=>void):()=>void;
   setLanguage?(language:'zh-CN'|'en'):Promise<{language:'zh-CN'|'en'}>;
+  getAppearance?():Promise<DesktopAppearance>;
+  setAppearance?(value:DesktopAppearance):Promise<DesktopAppearance>;
   getWindowState():Promise<DesktopWindowState>;
   chooseProjectDirectory?(current?:string):Promise<string|null>;
+  chooseReadingStorageLocation?():Promise<{outcome:'cancelled'|'unchanged'|'switching'}>;
+  onBeforeReadingStorageChange?(flush:()=>Promise<void>):()=>void;
   chooseReadingProjectDirectory?(current?:string):Promise<string|null>;
   openReadingProjectDirectory?(directory:string):Promise<{accepted:boolean;switching?:boolean}>;
   useLocalLibrary?():Promise<{accepted:boolean;switching?:boolean}>;

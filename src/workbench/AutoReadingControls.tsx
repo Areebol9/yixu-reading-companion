@@ -19,12 +19,12 @@ export function AutoReadingControls({client,snapshot,onStart,onError}:{client:Wo
   },[client,book?.id,book?.version,target,snapshot.settings.model,snapshot.settings.effort,snapshot.settings.maxOutput,manual]);
   const settings=():AutoReadingSettings=>({bookId:book!.id,version:book!.version,targetChapterIndex:target,charactersPerMinute:speed,tokenLimit:tokensFromWan(limit),budgetMode:manual?'manual':'estimate'});
   const perform=async(action:()=>Promise<unknown>)=>{setWorking(true);try{await action();}catch(error){onError((error as Error).message);}finally{setWorking(false);}};
-  const status=snapshot.connectionError?t("连接中断，状态待核"):autoReading?.phase==='finishing'?t("正在保存读点"):autoReading?.phase==='complete'?t("翻阅完成"):active?t("运行中"):t("已暂停");
+  const status=snapshot.connectionError?t("连接中断，暂时无法确认进度"):autoReading?.phase==='finishing'?t("正在保存读点"):autoReading?.phase==='complete'?t("翻阅完成"):active?t("运行中"):autoReading?.reason?t("已停止"):t("尚未开始");
   return <>
     <div className="auto-reading-controls" role="region" aria-label={t("自动伴读")}>
-      {active?<button className="btn btn-primary btn-small" onClick={()=>void perform(()=>client.stopAutoReading())}>{t("停止自动伴读")}</button>:<button className="btn btn-primary btn-small" disabled={(!snapshot.modelReady||snapshot.backgroundModelReady===false)||!book||!page||!available.length||snapshot.pageLoading||snapshot.busyAction||working} onClick={()=>void perform(()=>onStart(settings()))}>{working?t("正在开始…"):t("开始自动伴读")}</button>}
+      {active?<button className="btn btn-primary btn-small" onClick={()=>void perform(()=>client.stopAutoReading())}>{t("停止自动伴读")}</button>:<button className="btn btn-primary btn-small" disabled={!!snapshot.bulkPreparation?.blocked||(!snapshot.modelReady||snapshot.backgroundModelReady===false)||!book||!page||!available.length||snapshot.pageLoading||snapshot.busyAction||working} onClick={()=>void perform(()=>onStart(settings()))}>{working?t("正在开始…"):t("开始自动伴读")}</button>}
       <button className="btn btn-small" aria-label={t("自动伴读设置")} onClick={()=>setOpen(true)}>{t("设置")}</button>
-      <span className="auto-reading-status" role="status" title={autoReading?.reason?systemText(autoReading.reason,'自动伴读'):undefined}>{status}{budget?t(" · 余量 {0} token",formatTokens(Math.max(0,budget.remainingTokens))):''}</span>
+      <span className="auto-reading-status" role="status" title={autoReading?.reason?systemText(autoReading.reason,'自动伴读'):undefined}>{status}{budget?(budget.tokenLimit===Number.MAX_SAFE_INTEGER?t(" · 未设硬上限"):t(" · 余量 {0} token",formatTokens(Math.max(0,budget.remainingTokens)))):''}</span>
     </div>
     {open&&<Dialog title={t("自动伴读设置")} onClose={()=>setOpen(false)}>
       <div className="auto-reading-fields">
@@ -33,14 +33,14 @@ export function AutoReadingControls({client,snapshot,onStart,onError}:{client:Wo
         <label>{t("字／分钟")}<input aria-label={t("阅读速度")} type="number" min="1" value={speed} onChange={e=>setSpeed(Number(e.target.value))}/></label>
         <label>{t("本轮上限（万 token）")}<input aria-label={t("本轮上限（万 token）")} type="number" min="0" step="0.1" value={limit} onChange={e=>{setLimit(e.target.value);setManual(true);}}/></label>
       </div>
-      {page&&<p className="form-hint">{t('从{0}当前读点开始，到{1}结束。',page.chapterTitle,chapters.find(c=>c.index===target)?.title??'')}</p>}
-      {budget&&<p className="form-hint">{t('已用 {0}，预留 {1}，已生效上限 {2} token。',formatTokens(budget.actualTokens),formatTokens(budget.reservedTokens),formatTokens(budget.tokenLimit))}</p>}
+      {page&&<p className="form-hint">{t('从「{0}」的当前读点读到「{1}」结束。',page.chapterTitle,chapters.find(c=>c.index===target)?.title??'')}</p>}
+      {budget&&<p className="form-hint">{t('已用 {0} token，预留 {1} token。',formatTokens(budget.actualTokens),formatTokens(budget.reservedTokens))}{budget.tokenLimit===Number.MAX_SAFE_INTEGER?t('当前不设上限。'):t('当前上限 {0} token。',formatTokens(budget.tokenLimit))}</p>}
       {estimate&&<details className="auto-estimate"><summary>{t("建议上限")}{formatTokens(estimate.total)} token{manual?t(" · 当前采用手动设置"):''}</summary><p>{t(estimate.basis)} {t('尚需处理约 {0} 字，预计新用量 {1}，估算余量 {2} token。',number(estimate.remainingChars),formatTokens(estimate.additional),formatTokens(estimate.margin))}</p></details>}
       <div className="material-actions">
         {estimate&&<button className="btn btn-small" onClick={()=>{setLimit(tokenInputWan(estimate.total));setManual(false);}}>{t("采用估算")}</button>}
         <button className="btn btn-primary btn-small" disabled={!book||!available.length||working} onClick={()=>void perform(async()=>{await client.configureAutoReading(settings());setOpen(false);})}>{active?t("应用更改"):t("保存设置")}</button>
       </div>
-      {autoReading?.reason&&<p className="form-hint">{systemText(autoReading.reason,'已暂停')}{snapshot.app.readingControl?.inFlight?t("；正在等待已发出的回复并保存。"):''}</p>}
+      {autoReading?.reason&&<p className="form-hint">{systemText(autoReading.reason,'已停止')}{snapshot.app.readingControl?.inFlight?t("。正在等待已发出的回复，收到后会保存。") : ''}</p>}
     </Dialog>}
   </>;
 }

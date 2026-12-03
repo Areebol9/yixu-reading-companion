@@ -26,12 +26,12 @@ import type {AgentModelReply,Chat,ModelReply,QueryCheckpoint,QueryMaterial,State
 export function receiveQueryResponse(q:QueryCheckpoint,response:ModelReply,material:QueryMaterial|undefined,stamp:string|undefined,phase:'main'|'receipt-repair'):boolean{
   if('toolCalls'in response&&material?.readingStrategy==='companion'&&material.answerScope==='overview'&&!material.answerPreparation)return false;
   let candidate:QueryCheckpoint['candidate'];
-  if('toolCalls'in response){const r=response as AgentModelReply,submit=r.toolCalls.filter(t=>t.function.name==='submit_reading');if(submit.length&&(r.toolCalls.length!==1||submit.length!==1))throw Error('完整问题提交不能和新取材工具混在同一回执');if(submit.length)candidate={format:'submit',text:submit[0].function.arguments,...(isNaturalReadingText(r.content)?{finalText:r.content}:{}),transport:'agent',phase};else if(r.finish==='stop')candidate={format:'content',text:r.content,transport:'agent',phase};}
+  if('toolCalls'in response){const r=response as AgentModelReply,submit=r.toolCalls.filter(t=>t.function.name==='submit_reading');if(submit.length&&(submit.length!==1||r.toolCalls.some(t=>!['submit_reading','react_to_message'].includes(t.function.name))))throw Error('完整问题提交不能和新取材工具混在同一回执');if(submit.length)candidate={format:'submit',text:submit[0].function.arguments,...(isNaturalReadingText(r.content)?{finalText:r.content}:{}),transport:'agent',phase};else if(r.finish==='stop')candidate={format:'content',text:r.content,transport:'agent',phase};}
   else candidate={format:'content',text:response.content,transport:'json',phase};
   if(!candidate)return false;
   try{const raw=JSON.parse(candidate.text.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''));if(raw&&['read','lookup','recall','history','search','readPage'].some(k=>raw[k]))return false;}catch{}
   if(!material||!stamp)throw Error('原答已结算；原输入的完整材料或编号映射尚未核验，暂不应用');
-  q.status='received';q.candidate=candidate;q.material=structuredClone(material);inheritDependencyPreparation(material,q.material);delete q.result;delete q.blockedReason;q.dependencyStamp=stamp;delete q.pendingReceipt;return true;
+  q.status='received';q.candidate=candidate;q.material=structuredClone(material);inheritDependencyPreparation(material,q.material);delete q.result;delete q.blockedReason;delete q.locallyRejectedUsageId;q.dependencyStamp=stamp;delete q.pendingReceipt;return true;
 }
 
 export function questionStamp(q:Chat):string{return JSON.stringify([q.id,q.bookId,q.partnerId,q.sessionId,q.text,q.evidence,q.excluded,q.outdatedBy,q.replacedBy,q.futureGrant,q.memoryAllowed,q.longReply,q.corrects,...(q.paragraphCommentId?['paragraph-comment',q.paragraphCommentId]:[]),...(q.answerScope?['answer-scope',q.answerScope]:[])]);}
@@ -70,13 +70,15 @@ export function validateQueryCheckpoints(state:State):void{
   for(const c of state.queryCheckpoints){
     const book=resolveBookVersion(state.books.find(b=>b.id===c?.bookId),c?.version),q=state.chats.find(q=>q.id===c?.questionId&&q.role==='user');
     if(!book||!q&&c.status!=='consumed'||c.id!==c.questionId||seen.has(c.questionId)||q&&!chatBelongsToPartner({...state,partnerId:c.partnerId},q)||!state.partners.some(p=>p.id===c.partnerId)||typeof c.questionStamp!=='string'||!['acquired','received','ready','consumed'].includes(c.status)||!Array.isArray(c.usageIds)||new Set(c.usageIds).size!==c.usageIds.length||c.usageIds.some(id=>!state.usage.some(u=>u.id===id&&u.questionId===c.questionId&&['main','receipt-repair'].includes(u.queryPhase??'')))||!Array.isArray(c.acquired)||q?.futureGrant)throw Error('问题接续的原问、来源或调用关联无效');
+    if(c.locallyRejectedUsageId!==undefined&&(!c.blockedReason||!c.usageIds.includes(c.locallyRejectedUsageId)))throw Error('本地复核记录不属于这个问题的原调用');
     if(c.status==='consumed'&&!/^[a-f0-9]{64}$/.test(c.questionStamp))throw Error('问题消费指纹无效');
     if(c.messageEmojiReactionReceipts!==undefined){
       if(!Array.isArray(c.messageEmojiReactionReceipts))throw Error('问题的消息表情回执无效');
       const reactions=new Set<string>();
       for(const receipt of c.messageEmojiReactionReceipts){
-        if(!receipt||Object.keys(receipt).some(key=>!['targetId','emoji','active'].includes(key))||typeof receipt.targetId!=='string'||!receipt.targetId||!isSingleEmoji(receipt.emoji)||typeof receipt.active!=='boolean')throw Error('问题的消息表情回执形态无效');
-        const key=JSON.stringify([receipt.targetId,receipt.emoji]),target=state.chats.find(chat=>chat.id===receipt.targetId);
+        if(!receipt||Object.keys(receipt).some(key=>!['targetId','emoji','active','operation'].includes(key))||typeof receipt.targetId!=='string'||!receipt.targetId||!isSingleEmoji(receipt.emoji)||typeof receipt.active!=='boolean')throw Error('问题的消息表情回执形态无效');
+        if(receipt.operation&&(Object.keys(receipt.operation).some(key=>!['requestId','toolCallId'].includes(key))||!c.usageIds.includes(receipt.operation.requestId)||typeof receipt.operation.toolCallId!=='string'||!receipt.operation.toolCallId))throw Error('问题的消息表情原操作身份无效');
+        const key=JSON.stringify(receipt.operation?[receipt.operation.requestId,receipt.operation.toolCallId]:[receipt.targetId,receipt.emoji]),target=state.chats.find(chat=>chat.id===receipt.targetId);
         if(reactions.has(key)||!target&&c.status!=='consumed'||target&&(target.bookId!==c.bookId||!['user','assistant'].includes(target.role)||!chatBelongsToPartner({...state,partnerId:c.partnerId},target)))throw Error('问题的消息表情回执重复或属于其他作品、伙伴');
         reactions.add(key);
       }
@@ -97,7 +99,7 @@ export function validateQueryCheckpoints(state:State):void{
       if(m.historicalSourceIds!==undefined&&(!Array.isArray(m.historicalSourceIds)||new Set(m.historicalSourceIds).size!==m.historicalSourceIds.length||m.historicalSourceIds.some(id=>typeof id!=='string'||!m.memoryIds.includes(id))))throw Error('问题历史完整来源无效');
       if(m.sourceStampVersion!==undefined&&m.sourceStampVersion!==2)throw Error('问题来源身份版本无效');
       if(m.answerScope!==undefined&&!['overview','focused'].includes(m.answerScope))throw Error('问题取材范围无效');
-      if(m.replyStyle&&(!Number.isSafeInteger(m.replyStyle.targetChars)||m.replyStyle.targetChars<0||m.replyStyle.targetChars>20000||!Number.isSafeInteger(m.replyStyle.visibleLimit)||m.replyStyle.visibleLimit<=0||m.replyStyle.visibleLimit>20000||typeof m.replyStyle.expanded!=='boolean'||m.replyStyle.quiet!==false))throw Error('原问题的回应范围无效');
+      if(m.replyStyle&&(m.replyStyle.targetChars!==undefined&&(!Number.isSafeInteger(m.replyStyle.targetChars)||m.replyStyle.targetChars<0)||m.replyStyle.visibleLimit!==undefined&&(!Number.isSafeInteger(m.replyStyle.visibleLimit)||m.replyStyle.visibleLimit<=0)||typeof m.replyStyle.expanded!=='boolean'||m.replyStyle.quiet!==false))throw Error('原问题的回应范围无效');
       if(m.deferWorkspace!==undefined&&m.deferWorkspace!==true||m.deferWorkspaceRepairId!==undefined&&(typeof m.deferWorkspaceRepairId!=='string'||!m.deferWorkspaceRepairId)||!!m.deferWorkspace!==!!m.deferWorkspaceRepairId)throw Error('原问题的工作台交接上下文无效');
       if(m.answerPreparation){
         const plan=m.answerPreparation;
@@ -113,7 +115,7 @@ export function validateQueryCheckpoints(state:State):void{
       (m.workspaceRevision!==undefined||m.workspaceSource!==undefined||m.workspaceVersion!==undefined)&&m.readingStrategy!=='companion')throw Error('问题形成时的资料模式或工作台版本无效');
       if(m.readingStrategy==='companion'&&(m.narrativeMode!==undefined&&m.narrativeMode!=='legacy'||m.analysisTask||m.arcCandidate||m.worldCandidate))throw Error('伴读问题不能沿用专门结构模式');
       if(m.pendingHabits&&(!Array.isArray(m.pendingHabits.added)||m.pendingHabits.added.some(h=>h.partnerId!==c.partnerId||h.sourceBookId!==book.id||h.sourceChatId!==c.questionId||!validHabit(h.key,h.value))||!Array.isArray(m.pendingHabits.retired)||!Array.isArray(m.pendingHabits.ids)||typeof m.habitInputStamp!=='string'))throw Error('问题待提交习惯计划无效');
-      for(const [key,p]of m.passages)if(!/^p[1-9]\d*$/.test(key)||typeof p?.text!=='string'||p.text.length>200||!range(p.evidence)||!covers(m.originalRanges,p.evidence)||(book.text||covers(book.residentRanges??[],p.evidence))&&p.text!==bookTextSlice(book,p.evidence.start,p.evidence.end))throw Error('问题结果原文编号无效');
+      for(const [key,p]of m.passages)if(!/^p[1-9]\d*$/.test(key)||typeof p?.text!=='string'||!range(p.evidence)||p.text.length!==p.evidence.end-p.evidence.start||!covers(m.originalRanges,p.evidence)||(book.text||covers(book.residentRanges??[],p.evidence))&&p.text!==bookTextSlice(book,p.evidence.start,p.evidence.end))throw Error('问题结果原文编号无效');
       for(const [kind,pairs]of Object.entries(m.references)){if(!['memory','chat','habit','part','entity'].includes(kind)||!Array.isArray(pairs)||pairs.some(p=>!Array.isArray(p)||p.length!==2||p.some(s=>typeof s!=='string'))||new Set(pairs.map(p=>p[0])).size!==pairs.length||new Set(pairs.map(p=>p[1])).size!==pairs.length)throw Error('问题显示编号字典无效');}
       if(Object.keys(m.references).length!==5)throw Error('问题显示编号字典不完整');for(const w of m.webSources)publicWebUrl(w.url);
       new ReadingReferences().restore(m.references);

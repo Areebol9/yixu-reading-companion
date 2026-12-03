@@ -6,10 +6,13 @@
 .reaction-emoji{font-family:"Segoe UI Emoji","Apple Color Emoji",sans-serif;font-size:17px;line-height:1.2}
 .emoji-add{font-size:12px;padding:4px 5px}
 .emoji-picker{box-sizing:border-box;width:min(288px,100%);margin-top:7px;padding:10px;border:1px solid var(--border,#ddd9d1);border-radius:10px;background:var(--surface,#fff);box-shadow:0 6px 22px #00000012}
+.emoji-picker-popover{position:fixed;left:0;top:0;z-index:2000;box-sizing:border-box;overflow:auto;overscroll-behavior:contain;color:var(--ink,#55483b);border-radius:10px}
+.emoji-picker-popover .emoji-picker{width:100%;margin:0;background:#fffdf8;border-color:#dfd2c3;box-shadow:0 6px 22px #3c2e201c}
 .emoji-picker-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;font-size:12px}
 .emoji-picker-grid{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:3px}
 .emoji-picker-grid button{border:0;background:transparent;border-radius:5px;padding:5px 0;font-family:"Segoe UI Emoji","Apple Color Emoji",sans-serif;font-size:21px;cursor:pointer}
 .emoji-picker-grid button:hover{background:var(--accent-soft,#f0ece9)}
 .emoji-picker-custom{display:flex;gap:6px;margin-top:8px}
+.emoji-picker-custom button{flex-shrink:0;white-space:nowrap}
 .emoji-picker-custom input{box-sizing:border-box;min-width:0;width:100%;padding:6px 8px;border:1px solid var(--border,#ddd9d1);border-radius:5px;color:inherit;background:transparent;font-size:12px}
 .emoji-only-text,.paragraph-note>p.emoji-only-text{font-family:"Segoe UI Emoji","Apple Color Emoji",sans-serif;font-size:30px;line-height:1.5}

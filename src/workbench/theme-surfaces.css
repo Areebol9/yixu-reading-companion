@@ -1,0 +1,221 @@
+:root[data-workbench-theme] {
+  color-scheme: light;
+  color: var(--theme-text);
+  background: var(--theme-reader);
+  --ink: var(--theme-text);
+  --muted: var(--theme-muted);
+  --line: var(--theme-line);
+  --border: var(--theme-line);
+  --paper: var(--theme-paper);
+  --surface: var(--theme-surface);
+  --accent: var(--theme-accent);
+  --accent-soft: var(--theme-selection);
+  --accent-hover: var(--theme-text);
+  --wash: var(--theme-partner-bubble);
+  --amber: var(--theme-warning);
+  --scrollbar-thumb: var(--theme-control-line);
+  --theme-button-hover: color-mix(in srgb, var(--theme-button) 91%, black);
+  --theme-shadow: #17171f30;
+  --theme-backdrop: #17171f40;
+}
+
+:root[data-workbench-theme="night"] {
+  color-scheme: dark;
+  --theme-button-hover: color-mix(in srgb, var(--theme-button) 88%, white);
+  --theme-shadow: #060a14a0;
+  --theme-backdrop: #060a1499;
+}
+
+:root[data-workbench-theme] #root > .reader-empty { color: var(--muted); background: var(--theme-reader); }
+:root[data-workbench-theme] #root > .reader-empty h3 { color: var(--ink); }
+:root[data-workbench-theme] #root > .reader-empty p { color: var(--muted); }
+:root[data-workbench-theme] #root > .reader-empty .empty-illustration {
+  color: var(--accent);
+  background: var(--wash);
+  border-color: var(--line);
+}
+:root[data-workbench-theme] #root > .error-boundary { background: var(--surface); border-color: var(--line); }
+:root[data-workbench-theme] #root > .error-boundary .btn-primary { background: var(--theme-button); color: var(--theme-button-text); }
+
+:is(.appearance-shell, .emoji-picker-popover) :where(input:not([type="file"], [type="checkbox"], [type="radio"], [type="range"]), textarea, select) {
+  border-color: var(--theme-control-line);
+  background: var(--theme-field);
+  color: var(--ink);
+}
+
+:is(.appearance-shell, .emoji-picker-popover) :where(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
+:is(.appearance-shell, .emoji-picker-popover) :where(input[type="checkbox"], input[type="radio"], input[type="range"]) { accent-color: var(--theme-button); }
+:is(.appearance-shell, .emoji-picker-popover) :where(button, input, textarea, select, summary, a):focus-visible { outline-color: var(--accent); }
+:is(.appearance-shell, .emoji-picker-popover) .text-action { color: var(--accent); }
+:is(.appearance-shell, .emoji-picker-popover) .text-action:hover:enabled { color: var(--ink); }
+.appearance-shell .btn:hover:enabled, .appearance-shell .icon-btn:hover { background: var(--accent-soft); }
+.appearance-shell .btn-outline { background: var(--theme-field); border-color: var(--theme-control-line); }
+.appearance-shell .btn-subtle { color: var(--ink); background: var(--wash); }
+.appearance-shell :is(.btn-primary, .send-button) { background: var(--theme-button); color: var(--theme-button-text); }
+.appearance-shell :is(.btn-primary, .send-button):hover:enabled {
+  background: var(--theme-button-hover);
+  box-shadow: 0 3px 9px var(--theme-shadow);
+}
+
+/* The reading paper and its surrounding controls share a low-contrast edge. */
+.appearance-shell .reader-column { background: var(--theme-reader); }
+.appearance-shell .reader-paper { background: var(--paper); }
+.appearance-shell .reader-paper:focus-visible, .appearance-shell .paragraph-text-action:focus-visible { outline-color: var(--accent); }
+.appearance-shell .reader-column ::selection { color: var(--ink); background: var(--accent-soft); }
+.appearance-shell :is(.reader-heading h2, .reading-status strong, .paper-content, .chapter-title, .reader-empty h3, .welcome-inner > h2) { color: var(--ink); }
+.appearance-shell :is(.reading-options, .reading-status span, .reader-empty, .reader-empty p, .welcome-action small, .welcome-action > svg:last-child) { color: var(--muted); }
+.appearance-shell .reading-options :is(button:hover:enabled, button[aria-expanded="true"]) { background: var(--accent-soft); }
+.appearance-shell .reader-controls .btn { color: var(--accent); }
+.appearance-shell .reader-controls .btn-subtle, .appearance-shell .welcome-action.welcome-primary { background: var(--wash); }
+.appearance-shell .reader-controls .btn:hover:enabled, .appearance-shell .welcome-action:hover:enabled { background: var(--accent-soft); }
+.appearance-shell .welcome-action:is(.welcome-primary, :hover:enabled) { border-color: var(--theme-control-line); }
+.appearance-shell :is(.welcome-inner > svg, .welcome-icon, .empty-illustration) { color: var(--accent); }
+.appearance-shell :is(.welcome-icon, .empty-illustration) { background: var(--wash); border-color: var(--line); }
+.appearance-shell .welcome-primary .welcome-icon { background: var(--theme-button); color: var(--theme-button-text); }
+
+/* Companion pane, compact tabs, reply states and composer. */
+.appearance-shell :is(.wb-topbar, .companion-column, .composer-wrap, .companion-column > .inline-note-panel) {
+  background: var(--theme-companion);
+}
+.appearance-shell .wb-topbar > .mobile-library, .appearance-shell .mobile-nav button { color: var(--muted); }
+.appearance-shell .mobile-nav button[aria-pressed="true"] { color: var(--ink); border-color: var(--accent); }
+.appearance-shell :is(.companion-id p, .companion-profile-entry > svg, .chat-session-selector, .conversation-continuity,
+  .conversation-intro, .chat-empty, .chat-empty h3, .chat-empty p, .chat-empty svg, .chat-meta, .composer-bottom small, .companion-footnote) {
+  color: var(--muted);
+}
+.appearance-shell .companion-profile-entry:hover h2 { color: var(--accent); }
+.appearance-shell .companion-profile-entry:focus-visible { outline-color: var(--accent); }
+.appearance-shell :is(.companion-column, .drawer, .partner-page) .partner-avatar { background: var(--accent-soft); color: var(--ink); }
+.appearance-shell :is(.chat-session-selector, .conversation-continuity) { border-color: var(--line); }
+.appearance-shell .conversation-intro::before, .appearance-shell .conversation-intro::after { background: var(--line); }
+.appearance-shell .chat-session-selector select { color: var(--ink); background: var(--theme-field); border-color: var(--theme-control-line); }
+.appearance-shell .quiet-control { color: var(--muted); }
+.appearance-shell .quiet-control:hover { background: var(--wash); }
+.appearance-shell .quiet-control[aria-checked="true"] { color: var(--ink); border-color: var(--theme-control-line); background: var(--accent-soft); }
+.appearance-shell .quiet-track { border-color: var(--theme-control-line); background: var(--theme-field); }
+.appearance-shell .quiet-track > span { background: var(--muted); }
+.appearance-shell .quiet-control[aria-checked="true"] .quiet-track { border-color: var(--theme-button); background: var(--theme-button); }
+.appearance-shell .quiet-control[aria-checked="true"] .quiet-track > span { background: var(--theme-button-text); }
+.appearance-shell .message-author, .appearance-shell .chat-message .chat-body { color: var(--ink); }
+.appearance-shell .chat-message.assistant .chat-body { background: var(--theme-partner-bubble); border-color: var(--line); }
+.appearance-shell .chat-message.user .chat-body { background: var(--theme-reader-bubble); }
+.appearance-shell .chat-new-messages { color: var(--accent); border-color: var(--theme-control-line); background: var(--surface); box-shadow: none; }
+.appearance-shell .chat-new-messages:hover { background: var(--accent-soft); }
+.appearance-shell .composer { background: var(--theme-field); border-color: var(--theme-control-line); }
+.appearance-shell .composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 21%, transparent);
+}
+.appearance-shell .composer textarea { background: transparent; color: var(--ink); }
+.appearance-shell .composer textarea::placeholder { color: var(--muted); }
+.appearance-shell :is(.reply-progress, .message-action-notice) { color: var(--muted); background: var(--wash); }
+.appearance-shell .reply-progress { border-color: var(--theme-control-line); }
+.appearance-shell .reply-progress-label { color: var(--ink); }
+.appearance-shell .reply-progress-time { color: var(--muted); }
+.appearance-shell .reply-progress.is-running .reply-progress-label::before, .appearance-shell .busy-dot { background: var(--accent); }
+.appearance-shell .reply-delivery { color: var(--amber); }
+.appearance-shell .message-action { color: var(--muted); }
+.appearance-shell .message-action:focus-visible { outline-color: var(--accent); }
+.appearance-shell .message-action:is(:hover:enabled, [aria-expanded="true"]) { background: var(--accent-soft); color: var(--ink); }
+.appearance-shell .message-action.selected { color: var(--theme-danger); }
+.appearance-shell .message-emoji-reaction { border-color: var(--theme-control-line); }
+.appearance-shell .message-emoji-reaction.selected { border-color: var(--accent); }
+.appearance-shell :is(.markdown-message blockquote, .markdown-message th, .markdown-message td, .markdown-message hr) { border-color: var(--line); }
+.appearance-shell .markdown-message blockquote { color: inherit; border-color: var(--theme-control-line); }
+.appearance-shell .markdown-message :is(pre, code) { background: var(--theme-field); color: var(--ink); }
+.appearance-shell .markdown-message pre code { background: none; }
+.emoji-picker-popover .emoji-picker {
+  background: var(--surface);
+  border-color: var(--theme-control-line);
+  box-shadow: 0 6px 22px var(--theme-shadow);
+}
+.emoji-picker-popover .emoji-picker-custom input { background: var(--theme-field); border-color: var(--theme-control-line); }
+
+/* Notes use the same colors in the desktop pane and compact drawer. */
+.appearance-shell .paragraph-note-count { color: var(--accent); background: var(--wash); }
+.appearance-shell .paragraph-note-count::after { border-top-color: var(--wash); }
+.appearance-shell .paragraph-note-count:hover { color: var(--ink); background: var(--accent-soft); }
+.appearance-shell .paragraph-note-count:hover::after { border-top-color: var(--accent-soft); }
+.appearance-shell .reading-paragraph.selected-for-note { background: var(--wash); box-shadow: -2px 0 var(--accent); }
+.appearance-shell .paragraph-source { color: var(--ink); background: var(--wash); border-color: var(--accent); }
+.appearance-shell :is(.paragraph-note > p, .inline-note-header h2) { color: var(--ink); }
+.appearance-shell .paragraph-note.selected { border-color: var(--accent); }
+.appearance-shell :is(.inline-note-header p, .paragraph-note-meta, .paragraph-note > small, .note-anchor, .note-anchor blockquote,
+  .note-interaction-help, .paragraph-stream-reply > small) { color: var(--muted); }
+.appearance-shell :is(.note-reply-target, .note-composer-target, .paragraph-feedback) { color: var(--ink); background: var(--wash); }
+.appearance-shell .paragraph-feedback { border-color: var(--line); box-shadow: 0 2px 8px var(--theme-shadow); }
+.appearance-shell .inline-note-header .note-return { color: var(--accent); }
+.appearance-shell .inline-note-header .note-return:hover:enabled { color: var(--ink); }
+
+/* Shared overlays, settings and reading-progress status. */
+.appearance-shell .panel-backdrop, .appearance-shell .nav-backdrop { background: var(--theme-backdrop); }
+.appearance-shell :is(.drawer, .modal, .bulk-progress-float, .reading-status-popover, .presence-pause-notice, .published-reply-preview) {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+  box-shadow: 0 8px 30px var(--theme-shadow);
+}
+.appearance-shell :is(.drawer-header p, .drawer-footer small, .drawer-tabs button, .form-field > span, .form-section p, .form-hint,
+  .check-choice, .choice small, .inline-note, .exact-range, .known-ranges, .custom-service, .import-drop p, .import-alternative summary,
+  .empty-detail, .published-preview-label, .published-preview-close, .selected-model span, .selected-model small, .book-source-details p) { color: var(--muted); }
+.appearance-shell :is(.drawer-tabs button.selected, .selected-model strong, .book-source-details h3) { color: var(--ink); }
+.appearance-shell .drawer-tabs button.selected { border-color: var(--accent); }
+.appearance-shell .choice { background: var(--theme-field); border-color: var(--theme-control-line); }
+.appearance-shell :is(.choice.selected, .import-drop.dragging) { background: var(--accent-soft); border-color: var(--accent); }
+.appearance-shell :is(.import-drop, .selected-model, .bulk-result-summary) { background: var(--wash); border-color: var(--line); }
+.appearance-shell .import-drop { border-color: var(--theme-control-line); }
+.appearance-shell :is(.import-drop > svg, .bulk-main-state) { color: var(--accent); }
+.appearance-shell .bulk-main-state, .appearance-shell .published-preview-close:hover { background: var(--accent-soft); }
+.appearance-shell .bulk-health { border-color: var(--theme-control-line); }
+.appearance-shell .callout { color: var(--ink); background: var(--wash); }
+.appearance-shell :is(.callout.amber, .readiness-banner) { color: var(--amber); background: var(--theme-warning-surface); border-color: var(--line); }
+.appearance-shell :is(.readiness-banner strong, .readiness-banner small) { color: var(--amber); }
+.appearance-shell :is(.form-error, .reading-status-error, .presence-progress .pressure-high) { color: var(--theme-danger); }
+.appearance-shell .pressure-blocked { background: var(--theme-danger); }
+.appearance-shell .pressure-queued { background: var(--amber); }
+.appearance-shell .reading-status-controls .tone-reply { color: var(--accent); background: var(--accent-soft); }
+.appearance-shell .presence-count { color: var(--theme-button-text); background: var(--theme-button); }
+.appearance-shell .presence-progress progress::-webkit-progress-bar { background: var(--line); }
+.appearance-shell .notification { color: var(--ink); background: var(--surface); border: 1px solid var(--theme-control-line); box-shadow: 0 5px 24px var(--theme-shadow); }
+.appearance-shell .notification.error { color: var(--theme-danger); background: var(--theme-danger-surface); }
+.appearance-shell .notification .icon-btn { color: inherit; }
+.appearance-shell :is(.detail-stat, .activity-record-icon, .knowledge-tags span) { background: var(--wash); border-color: var(--line); }
+.appearance-shell :is(.detail-stat strong, .memory-item :is(h3, p), .activity-record-body > strong, .activity-detail) { color: var(--ink); }
+.appearance-shell :is(.detail-stat span, .memory-item :is(details, h3 span), .activity-detail-intro, .activity-detail-empty,
+  .activity-record-heading, .activity-record-body > :is(p, small), .activity-detail-progress, .activity-history > summary,
+  .event-item :is(time, p), .event-identifiers, .process-events-note) { color: var(--muted); }
+.appearance-shell :is(.event-item, .activity-record) { border-color: var(--line); }
+.appearance-shell .event-item::before { background: var(--accent); border-color: var(--surface); }
+.appearance-shell .activity-record-icon, .appearance-shell .activity-resume { color: var(--accent); }
+.appearance-shell :is(.phase-failed, .phase-unknown) .activity-record-icon { color: var(--amber); background: var(--theme-warning-surface); }
+
+/* Partner profile and settings retain their existing page and card structure. */
+.appearance-shell .partner-page { color: var(--ink); background: var(--theme-reader); }
+.appearance-shell .partner-page-header { background: var(--theme-companion); }
+.appearance-shell :is(.partner-card, .persona-choice) { background: var(--surface); color: var(--ink); }
+.appearance-shell :is(.partner-page-header, .partner-rail, .partner-card, .partner-card-heading, .partner-tabs, .persona-choice,
+  .partner-model-parameters, .partner-moment-emotion, .partner-moment-emotions, .partner-advanced-content, .partner-parameter-settings,
+  .partner-experience-list > article, .partner-theme-list details, .persona-document .persona-example) { border-color: var(--line); }
+.appearance-shell .partner-eyebrow { color: var(--muted) !important; }
+.appearance-shell :is(.partner-list-item, .partner-hero h1, .partner-section-heading h1, .partner-card-heading h2, .persona-prose,
+  .persona-prose h3, .partner-persona-summary, .partner-bound-model > strong, .partner-advanced > summary strong, .partner-experience-list h3,
+  .partner-moment-emotions h3, .partner-parameter-settings > h3) { color: var(--ink); }
+.appearance-shell :is(.partner-page-header > small, .partner-rail h2, .partner-rail-note, .partner-list-item small, .partner-hero p,
+  .partner-section-heading p, .partner-section-note, .partner-card-heading p, .persona-choice small, .partner-save-row > small, .partner-tabs button,
+  .partner-persona-dimension-heading > label:first-child, .partner-bound-model > :is(span, small), .partner-advanced > summary small, .partner-background-setting p,
+  .partner-experience-list p, .partner-theme-list details > p, .partner-empty :is(h3, p), .avatar-crop-control) { color: var(--muted); }
+.appearance-shell :is(.partner-model-parameters > summary, .partner-persona-details > summary, .partner-advanced > summary,
+  .partner-theme-list summary, .partner-moment-emotion legend, .partner-parameter-meaning, .partner-background-setting label) { color: var(--accent); }
+.appearance-shell :is(.partner-bound-model, .partner-book-icon, .partner-success, .avatar-crop-preview) { color: var(--ink); background: var(--wash); border-color: var(--line); }
+.appearance-shell :is(.partner-switching, .partner-parameter-override) { color: var(--amber); background: var(--theme-warning-surface); }
+.appearance-shell :is(.partner-list-item:hover, .avatar-preset:hover) { background: var(--wash); }
+.appearance-shell :is(.partner-tabs button.selected, .persona-choice.selected, .partner-list-item.selected, .avatar-preset.selected) {
+  color: var(--ink);
+  border-color: var(--accent);
+}
+.appearance-shell :is(.persona-choice.selected, .partner-list-item.selected, .avatar-preset.selected) { background: var(--accent-soft); box-shadow: none; }
+.appearance-shell .partner-card :is(input, textarea) { background: var(--theme-field); color: var(--ink); }
+.appearance-shell .switch { background: var(--theme-control-line); }
+.appearance-shell .switch > span { background: var(--theme-field); }
+.appearance-shell .switch[aria-checked="true"] { background: var(--theme-button); }
+.appearance-shell .switch[aria-checked="true"] > span { background: var(--theme-button-text); }

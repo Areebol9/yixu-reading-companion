@@ -1,5 +1,5 @@
 import {Worker} from 'node:worker_threads';
-import type {ModelStreamObserver} from '../core/provider-stream.ts';
+import type {ModelStreamObserver,ModelTransportObserver} from '../core/provider-stream.ts';
 import {ModelReceiptSaveError,modelEnvelopeError} from '../core/errors.ts';
 import {ModelOutputError} from '../core/model.ts';
 import {postLocalModelJson} from './local-model-request.ts';
@@ -21,9 +21,9 @@ export async function providerBridge(){
     else if(message.type==='failed')fail(Error(message.message??'模型接收线程未能启动'));
   });
   const port=await ready;
-  const request=async<T>(method:string,input:unknown={},signal?:AbortSignal,onStream?:ModelStreamObserver):Promise<T>=>{
+  const request=async<T>(method:string,input:unknown={},signal?:AbortSignal,onStream?:ModelStreamObserver,onActivity?:ModelTransportObserver):Promise<T>=>{
     if(failure)throw failure;if(closing||closed)throw Error('模型接收入口正在关闭');
-    const response=await postLocalModelJson(new URL(`http://127.0.0.1:${port}/api/${method}`),input,signal,onStream);
+    const response=await postLocalModelJson(new URL(`http://127.0.0.1:${port}/api/${method}`),input,signal,onStream,onActivity);
     const value=response.value as Parameters<typeof modelEnvelopeError>[0]&{modelReceiptPending?:{message:string;response:ConstructorParameters<typeof ModelReceiptSaveError>[1]};modelOutputError?:{message:string;response:ConstructorParameters<typeof ModelOutputError>[1];reason:ConstructorParameters<typeof ModelOutputError>[2];outcome:ConstructorParameters<typeof ModelOutputError>[3]}};
     if(value?.modelReceiptPending)throw new ModelReceiptSaveError(value.modelReceiptPending.message,value.modelReceiptPending.response);
     if(!response.ok){if(method==='workbenchModel')throw modelEnvelopeError(value);throw Error(value.error??'本机服务请求未完成');}

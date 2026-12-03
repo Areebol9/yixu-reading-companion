@@ -16,6 +16,7 @@ import {readJsonFile} from './json-reader.ts';
 import {isPortableBackup,readPortableBackup} from './content-object-backup.ts';
 import {createNativePrefixReader,createNativeConversationCheckpointReader} from './content-object-native.ts';
 import {recoverCommittedSessions} from '../agent/committed-recovery.ts';
+import {nativeDispatchEvidence,type LegacyBridgeCutover} from '../agent/native-dispatch-evidence.ts';
 import type {HostDomainFactory} from './contract.ts';
 import type {Context} from '@deepseek-ai/cordis';
 import * as OfficialJsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
@@ -73,6 +74,11 @@ const factory: HostDomainFactory = {
         createFactReviewer(runner){if(!(runner instanceof WorkerHarnessRuntime))throw Error('事实核对必须使用同一宿主原生runtime');return new HarnessFactReviewer(runner);},
         async initializeEngine(id,engine){
           engine.computationPort=computation;
+          engine.nativeDispatchEvidence=async(record,usages)=>{
+            if(!record.native||!engine.store.readNativeAgentSession)return;
+            let cutover:LegacyBridgeCutover|undefined;try{cutover=JSON.parse(await readFile(join(archiveDirectory,'legacy-bridge-cutover.json'),'utf8'));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+            return nativeDispatchEvidence(await engine.store.readNativeAgentSession(record.native),record.native,usages,cutover);
+          };
           await engine.initializeNativeSessions(async input=>{
             const record=engine.state.agentSessions?.find(record=>record.native?.sessionId===input.reference.sessionId),book=engine.state.books.find(book=>book.id===record?.bookId);if(!book)throw Error('原生会话所属书籍不存在');
             const projectDirectory=(await registry(id).ensure(book)).executionDirectory;
@@ -122,7 +128,7 @@ const factory: HostDomainFactory = {
           return connectArchiveId?{connectArchiveId}:result;
         },
       },
-      flush: () => controller.flush(), stop: () => controller.stop(), pause:()=>controller.pause(),
+      flush: () => controller.flush(), stop: () => controller.stopArchive(), pause:()=>controller.pause(),
       detachReadingSource: () => controller.detachReadingSource(), reconnectClient: () => controller.reconnectClient(),
       partnerAvatar:id=>controller.getPartnerAvatar(id),
       download:id=>downloads.get(id),

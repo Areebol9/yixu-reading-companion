@@ -19,7 +19,6 @@ export async function installTaskCapabilities<T>(scope:Context,agent:Agent,input
     if(agent.session.header.origin==='subagent')await presets.select(agent,input.task.presetId);
     else await presets.mount(scope,input.task.presetId);
   }
-  scope.systemPrompt.context({name:'yixu:task-identity',order:290,required:true,interpolate:false,text:()=>JSON.stringify(input.task)});
   // A chapter maintenance job already has durable scope and a completion port.
   // Keep planning/job/skill tools for tasks that actually need those capabilities.
   if(!allowsTaskPlanning(input))return[];
@@ -40,7 +39,7 @@ export async function installTaskCapabilities<T>(scope:Context,agent:Agent,input
 /** Routine reading has a durable domain task already. Only explicitly scoped
  * review/preparation work needs native planning and delegation capabilities. */
 export function allowsTaskPlanning(input:Pick<AgentRunRequest<unknown>,'task'>){
-  return input.task?.role==='review'||input.task?.role==='preparation';
+  return input.task?.bulkPreparation!==true&&(input.task?.role==='review'||input.task?.role==='preparation');
 }
 
 /** Wait for the upstream driver; this observer never creates an input or a model call. */

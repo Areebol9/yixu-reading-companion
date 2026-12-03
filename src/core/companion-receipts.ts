@@ -193,7 +193,7 @@ export function validateCompanionReadingReceipts(state:State):void {
       (m.workspaceRevision!==undefined||m.workspaceSource!==undefined||m.workspaceVersion!==undefined)&&m.readingStrategy!=='companion'||
       m.workspaceSource!==undefined&&m.workspaceSource!==(r.request.source==='background'?'background':'reading')||
       m.historicalSourceIds!==undefined&&(!ids(m.historicalSourceIds)||m.historicalSourceIds.some(id=>!m.memoryIds.includes(id))))throw Error('伴读原答回执的原模式无效');
-    for(const [key,p]of m.passages)if(!/^p[1-9]\d*$/.test(key)||typeof p?.text!=='string'||p.text.length>200||!ranges([p.evidence])||p.evidence.bookId!==book.id||!bookVersionAllowsRange(book,p.evidence.version,p.evidence)||!covers(m.originalRanges,p.evidence)||!covers(m.refs,p.evidence))throw Error('伴读原答原文编号无效');
+    for(const [key,p]of m.passages)if(!/^p[1-9]\d*$/.test(key)||typeof p?.text!=='string'||!ranges([p.evidence])||p.text.length!==p.evidence.end-p.evidence.start||p.evidence.bookId!==book.id||!bookVersionAllowsRange(book,p.evidence.version,p.evidence)||!covers(m.originalRanges,p.evidence)||!covers(m.refs,p.evidence))throw Error('伴读原答原文编号无效');
     if(!m.references||Object.keys(m.references).length!==5||Object.keys(m.references).some(k=>!['memory','chat','habit','part','entity'].includes(k)))throw Error('伴读原答缺少完整原引用字典');new ReadingReferences().restore(m.references);
     for(const w of m.webSources)publicWebUrl(w.url);
     if(r.supersedesId!==undefined&&(typeof r.supersedesId!=='string'||!r.supersedesId||r.supersedesId.length>128))throw Error('伴读原答替代编号无效');

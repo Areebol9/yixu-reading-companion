@@ -10,9 +10,13 @@ Yixu Reading Companion source is distributed under GPL-3.0-only; see LICENSE. Th
 | React / React DOM | 19.3.0 | MIT; package LICENSE files. |
 | react-markdown | 10.1.0 | MIT; package license file. |
 | remark-gfm | 4.0.1 | MIT; package license file. |
+| remark-parse | 11.0.0 | MIT; `node_modules/remark-parse/license`. |
+| unified | 11.0.5 | MIT; `node_modules/unified/license`. |
 | htmlparser2 | 12.0.0 | MIT; package LICENSE. |
 | core-js-pure | 3.50.0 | MIT; package LICENSE. |
 
 Other direct and transitive production dependencies keep their license notices in their bundled packages. DSH runs through its public npm packages and Node.js runtime interface. The Windows executable's name and icon are customized for Yixu; upstream notices and runtime version information are retained.
 
-Upstream projects: [Electron](https://github.com/electron/electron), [Node.js](https://github.com/nodejs/node), [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), [React](https://github.com/facebook/react), [htmlparser2](https://github.com/fb55/htmlparser2), [core-js](https://github.com/zloirock/core-js).
+The four bundled theme illustrations were created for Yixu with OpenAI image generation.
+
+Upstream projects: [Electron](https://github.com/electron/electron), [Node.js](https://github.com/nodejs/node), [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), [React](https://github.com/facebook/react), [remark](https://github.com/remarkjs/remark), [unified](https://github.com/unifiedjs/unified), [htmlparser2](https://github.com/fb55/htmlparser2), [core-js](https://github.com/zloirock/core-js).

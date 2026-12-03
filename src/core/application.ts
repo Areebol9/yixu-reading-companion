@@ -1,11 +1,15 @@
 import {detectBookStructure} from './book-structure.ts';
 import {directoryFromModel,directoryModelMessages} from './book-directory.ts';
 import {hasUnreadPresentation} from './message-reactions.ts';
+import {messageAllowsVisibleRanges,validReplyRange} from './chat-presentation.ts';
 import {validateModelParameters} from './model-parameters.ts';
 import {memoryReadableByPartner} from './book-document-ownership.ts';
 import {bookAnalysisOperationCarriers,planBookAnalysisReconciliation,applyBookAnalysisReconciliation} from './book-analysis-reconciliation.ts';
-import {replacePartnerPersonaFromTemplate,adoptPartnerTemplate,createPartnerFromTemplate,getPartnerPersonaSnapshot,getPartnerPersonaParameters,revisePartnerPersonaParameters,validatePartnerPreferences,initializeDefaultPartnerLanguage} from './partner-persona.ts';
+import {replacePartnerPersonaFromTemplate,adoptPartnerTemplate,createPartnerFromTemplate,getPartnerPersonaSnapshot,getPartnerPersonaParameters,revisePartnerPersonaParameters,revisePartnerPersonaProfile,validatePartnerPreferences,initializeDefaultPartnerLanguage} from './partner-persona.ts';
+import {updatePartnerPersonaProfile} from './persona-profile.ts';
+import {getPersonaTemplate} from './persona-templates.ts';
 import {partnerAvatarAsset} from './partner-avatar.ts';
+import {applyUserPartnerMoment,parsePartnerMomentEdit} from './partner-moment-state.ts';
 import type {KnowledgeDocumentQuery} from './knowledge-distribution.ts';
 import {currentPublishedViews,viewProgress} from './published-views.ts';
 import {resolveStorageMaterials,storageMaterialOwners} from './storage-records.ts';
@@ -30,25 +34,25 @@ import type {ConversationMessageQuery} from './conversation-messages.ts';
 import {memorySummary} from './ui-records.ts';
 
 export type ApplicationHost = <T>(method: string, payload: unknown) => Promise<T>;
-export type ServicePatch = Partial<Pick<Service, 'name' | 'model' | 'baseUrl' | 'effort' | 'contextLimit' | 'maxOutput' | 'thinking' | 'fallback'>> & { enabled?: false; inputPrice?: number | null; outputPrice?: number | null; temperature?:number|null;topP?:number|null };
+export type ServicePatch = Partial<Pick<Service, 'api' | 'name' | 'model' | 'baseUrl' | 'effort' | 'contextLimit' | 'maxOutput' | 'thinking' | 'fallback'>> & { enabled?: false; inputPrice?: number | null; outputPrice?: number | null; temperature?:number|null;topP?:number|null };
 export type LimitsPatch = { tokenLimit?: number; costLimit?: number | null; readingEffort?: import('./types.ts').ModelEffort };
 export type ModelSettingsInput={serviceId?:string;metadata?:Service;patch:ServicePatch;key:string;limits?:LimitsPatch};
 type HostServiceMetadata=Pick<Service,'id'|'baseUrl'|'model'|'contextLimit'>&Partial<Service>&{hasKey:boolean;transport?:'native-codex'|'native-http'};
 function serviceFromHost(authority:HostServiceMetadata):Service{
-  return{id:authority.id,name:authority.name??authority.id,baseUrl:authority.baseUrl,model:authority.model,contextLimit:authority.contextLimit,maxOutput:authority.maxOutput??4096,effort:authority.effort??'high',enabled:false,fallback:false,secretRef:authority.secretRef??authority.id,thinking:authority.thinking??(authority.id.startsWith('custom-')?'none':'deepseek'),...(authority.binding?{binding:true}:{}),...(authority.temperature!==undefined?{temperature:authority.temperature}:{}),...(authority.topP!==undefined?{topP:authority.topP}:{}),...(authority.inputPrice!==undefined?{inputPrice:authority.inputPrice}:{}),...(authority.outputPrice!==undefined?{outputPrice:authority.outputPrice}:{}),...(authority.providerCapabilities?{providerCapabilities:structuredClone(authority.providerCapabilities)}:{})};
+  return{...(authority.api?{api:authority.api}:{}),id:authority.id,name:authority.name??authority.id,baseUrl:authority.baseUrl,model:authority.model,contextLimit:authority.contextLimit,maxOutput:authority.maxOutput??4096,effort:authority.effort??'high',enabled:false,fallback:false,secretRef:authority.secretRef??authority.id,thinking:authority.thinking??(authority.id.startsWith('custom-')?'none':'deepseek'),...(authority.binding?{binding:true}:{}),...(authority.temperature!==undefined?{temperature:authority.temperature}:{}),...(authority.topP!==undefined?{topP:authority.topP}:{}),...(authority.inputPrice!==undefined?{inputPrice:authority.inputPrice}:{}),...(authority.outputPrice!==undefined?{outputPrice:authority.outputPrice}:{}),...(authority.providerCapabilities?{providerCapabilities:structuredClone(authority.providerCapabilities)}:{})};
 }
 function customService(id:string):Service{return{id,name:'自定义兼容服务',baseUrl:'',model:'',contextLimit:32000,effort:'high',maxOutput:4096,enabled:false,fallback:false,secretRef:id,thinking:'none'};}
 function validateServicePatch(patch:ServicePatch){
-  const fields=['name','model','baseUrl','effort','contextLimit','maxOutput','inputPrice','outputPrice','thinking','fallback','enabled','temperature','topP'];
+  const fields=['api','name','model','baseUrl','effort','contextLimit','maxOutput','inputPrice','outputPrice','thinking','fallback','enabled','temperature','topP'];
   if(!patch||typeof patch!=='object'||Array.isArray(patch)||Object.keys(patch).some(k=>!fields.includes(k))||patch.enabled!==undefined&&patch.enabled!==false)throw Error('服务修改字段无效');
 }
 function patchService(settings:Settings,serviceId:string,patch:ServicePatch):Service{
   const service=settings.services.find(s=>s.id===serviceId);if(!service)throw Error('模型服务不存在');
   if(service.binding)throw Error('伙伴已绑定的模型配置独立保留，请在伙伴页面重新选择渠道');
-  const next={...service,...patch};if('baseUrl'in patch||'model'in patch)next.enabled=false;
+  const next={...service,...patch};if(next.api!==undefined&&!['chat-completions','responses'].includes(next.api))throw Error('模型接口类型无效');if('baseUrl'in patch||'model'in patch||'api'in patch)next.enabled=false;
   if(next.inputPrice===null)delete next.inputPrice;if(next.outputPrice===null)delete next.outputPrice;if(next.temperature===null)delete next.temperature;if(next.topP===null)delete next.topP;
   if(typeof next.name!=='string'||typeof next.baseUrl!=='string'||typeof next.model!=='string'||typeof next.fallback!=='boolean')throw Error('服务配置字段无效');
-  if(!['low','medium','high','max'].includes(next.effort)||![undefined,'none','deepseek'].includes(next.thinking))throw Error('思考配置无效');
+  if(!['none','low','medium','high','max','xhigh'].includes(next.effort)||![undefined,'none','deepseek'].includes(next.thinking))throw Error('思考配置无效');
   validateServiceCapacity(next);validateModelParameters({...next,temperature:next.temperature??undefined,topP:next.topP??undefined});
   for(const price of [next.inputPrice,next.outputPrice])if(price!==undefined&&(!Number.isFinite(price)||price<0))throw Error('单价应为非负金额');
   if(!serviceId.startsWith('custom-')&&next.baseUrl!==service.baseUrl)throw Error('预置渠道地址固定');
@@ -60,7 +64,7 @@ function patchLimits(settings:Settings,patch:LimitsPatch){
   if(!patch||typeof patch!=='object'||Array.isArray(patch)||Object.keys(patch).some(k=>!['tokenLimit','costLimit','readingEffort'].includes(k)))throw Error('用量设置字段无效');
   if(patch.tokenLimit!==undefined){if(!Number.isFinite(patch.tokenLimit)||patch.tokenLimit<0)throw Error('用量上限无效');settings.tokenLimit=patch.tokenLimit;}
   if(patch.costLimit!=null&&(!Number.isFinite(patch.costLimit)||patch.costLimit<0))throw Error('费用上限应为非负金额');
-  if(patch.readingEffort!==undefined){if(!['low','medium','high','max'].includes(patch.readingEffort))throw Error('阅读思考强度无效');settings.readingEffort=patch.readingEffort;}
+  if(patch.readingEffort!==undefined){if(!['none','low','medium','high','max','xhigh'].includes(patch.readingEffort))throw Error('阅读思考强度无效');settings.readingEffort=patch.readingEffort;}
 }
 const costOption=(patch:LimitsPatch)=>Object.hasOwn(patch,'costLimit')?{costLimit:patch.costLimit}:undefined;
 
@@ -130,6 +134,10 @@ export class ApplicationActions {
     return{bookId,previousVersion:version,version:next.version,chapters:next.chapters.length};
   }
   async setArchived(bookId: string, value: boolean) { this.engine.book(bookId); if (typeof value !== 'boolean') throw new Error('归档状态无效'); await this.engine.editScopedState({collections:{books:[bookId]}},state => { state.books.find(b => b.id === bookId)!.archived = value; }); }
+  startBulkPreparation(bookId:string,input:import('./bulk-preparation.ts').BulkPreparationInput){return this.engine.startBulkPreparation(bookId,input);}
+  pauseBulkPreparation(jobId:string){return this.engine.pauseBulkPreparation(jobId);}
+  resumeBulkPreparation(jobId:string){return this.engine.resumeBulkPreparation(jobId);}
+  inspectBulkPreparation(jobId:string){return this.engine.inspectBulkPreparation(jobId);}
   setKnown(bookId: string, through: number, from?: number) { return this.engine.setKnown(bookId, through, from); }
   readBookRange(bookId:string,range:import('./types.ts').Range){return this.engine.readBookRange(bookId,range);}
   readWorkDossier(bookId:string,request:WorkDossierRequest={}) { return new AnalysisCore(this.engine).dossier(bookId,request); }
@@ -154,7 +162,7 @@ export class ApplicationActions {
   async stopReadingSafely() { const stopping=this.engine.stopReadingSafely();await this.runtime.stopCapture();await stopping; }
   async pause() { await this.engine.pause(); }
   async stop() { await this.engine.stop(); }
-  async quiet(value: boolean) { await this.engine.quiet(value); }
+  async quiet(value?:boolean,bookId?:string) { await this.engine.quiet(value,bookId); }
   newDiscussion(bookId: string) { return this.engine.newDiscussion(bookId); }
   continueConversation(bookId:string) { return this.engine.continueConversation(bookId); }
   async renameConversation(conversationId: string, title: string) {
@@ -172,17 +180,19 @@ export class ApplicationActions {
     const valid=()=>{try{return this.engine.state.partnerId===partnerId&&messageEmojiReactionTargetIds(this.engine.state,bookId,targetId).every(id=>ids.includes(id));}catch{return false;}};
     await this.engine.editScopedState({collections:{chats:ids}},state=>{applyMessageEmojiReaction(state,bookId,targetId,{actor:'user',actorId:localReaderActorId},emoji,active);},valid);
   }
-  async recordMessagePresentation(bookId:string,targetId:string,kind:'notified'|'seen'):Promise<boolean>{
+  async recordMessagePresentation(bookId:string,targetId:string,kind:'notified'|'seen',ranges?:Range[]):Promise<boolean>{
     if(kind!=='notified'&&kind!=='seen')throw Error('消息呈现记录无效');
     const partnerId=this.engine.state.partnerId,target=resolveMessageEmojiReactionTarget(this.engine.state,bookId,targetId),field=kind==='notified'?'notifiedAt':'seenAt';
     if(target.role!=='assistant')throw Error('只能记录已发表伙伴消息的呈现');
-    if(target.presentationReceipt?.[field]!==undefined)return false;
-    const valid=()=>{try{const current=resolveMessageEmojiReactionTarget(this.engine.state,bookId,targetId);return this.engine.state.partnerId===partnerId&&current.id===target.id&&current.role==='assistant';}catch{return false;}};
+    if(kind==='seen'&&target.chatDisplay&&ranges===undefined||ranges!==undefined&&(kind!=='seen'||!messageAllowsVisibleRanges(target)||!Array.isArray(ranges)||!ranges.length||ranges.length>256||ranges.some(range=>!range||!validReplyRange(target.text,range))))throw Error('消息可见范围无效');
+    const needsWrite=(current:typeof target)=>current.presentationReceipt?.[field]===undefined||!!ranges?.some(range=>!current.presentationReceipt?.visibleRanges?.some(saved=>saved.start<=range.start&&saved.end>=range.end));
+    if(!needsWrite(target))return false;
+    const valid=()=>{try{const current=resolveMessageEmojiReactionTarget(this.engine.state,bookId,targetId);return this.engine.state.partnerId===partnerId&&current.id===target.id&&current.role==='assistant'&&current.text===target.text;}catch{return false;}};
     let recorded=false;
     await this.engine.editScopedState({collections:{chats:[target.id]}},state=>{
       const current=resolveMessageEmojiReactionTarget(state,bookId,targetId);
-      if(current.presentationReceipt?.[field]!==undefined)return;
-      current.presentationReceipt={...current.presentationReceipt,[field]:Date.now()};recorded=true;
+      if(!needsWrite(current))return;
+      current.presentationReceipt={...current.presentationReceipt,[field]:current.presentationReceipt?.[field]??Date.now(),...(ranges?{visibleRanges:mergeRanges([...(current.presentationReceipt?.visibleRanges??[]),...ranges.map(({start,end})=>({start,end}))])}:{})};recorded=true;
     },valid);
     return recorded;
   }
@@ -255,13 +265,17 @@ export class ApplicationActions {
       partner.name = name.trim(); partner.traits = traits;
     });
   }
-  async updatePartnerProfile(partnerId:string,profile:{personaTemplateId?:string;name?:string;preferences?:import('./types.ts').Partner['preferences'];avatar?:import('./types.ts').Partner['avatar'];modelServiceId?:string;modelParameters?:import('./types.ts').ModelParameterPatch}){
-    if(!profile||typeof profile!=='object'||Array.isArray(profile)||Object.keys(profile).some(key=>!['personaTemplateId','name','preferences','avatar','modelServiceId','modelParameters'].includes(key)))throw Error('伙伴配置字段无效');
+  async updatePartnerProfile(partnerId:string,profile:{personaTemplateId?:string;personaParameterValues?:Record<string,import('./types.ts').PartnerPersonaParameterValue>;name?:string;preferences?:import('./types.ts').Partner['preferences'];avatar?:import('./types.ts').Partner['avatar'];modelServiceId?:string;modelParameters?:import('./types.ts').ModelParameterPatch;moment?:import('./types.ts').PartnerMomentEdit}){
+    if(!profile||typeof profile!=='object'||Array.isArray(profile)||Object.keys(profile).some(key=>!['personaTemplateId','personaParameterValues','name','preferences','avatar','modelServiceId','modelParameters','moment'].includes(key)))throw Error('伙伴配置字段无效');
     if(profile.name!==undefined&&(typeof profile.name!=='string'||!profile.name.trim()||profile.name.trim().length>100))throw Error('请填写100字以内的伙伴名称');
     if(profile.preferences!==undefined)validatePartnerPreferences(profile.preferences);
     if(profile.avatar!==undefined&&(!profile.avatar||profile.avatar.kind!=='preset'||typeof profile.avatar.id!=='string'||!profile.avatar.id))throw Error('请选择预设头像，图片请通过头像上传入口保存');
     if(profile.modelServiceId!==undefined&&(typeof profile.modelServiceId!=='string'||!profile.modelServiceId))throw Error('请选择伙伴使用的模型渠道');
+    const moment=profile.moment===undefined?undefined:parsePartnerMomentEdit(profile.moment,this.engine.state.settings.language);
     const owner=this.engine.state.partners.find(p=>p.id===partnerId);if(!owner)throw Error('伙伴不存在');
+    const selectedTemplate=profile.personaTemplateId!==undefined?getPersonaTemplate(profile.personaTemplateId):undefined;
+    if(selectedTemplate){const current=this.engine.state.partnerPersonaVersions?.find(version=>version.id===owner.personaVersionId&&version.partnerId===partnerId);if((current?.templateId??owner.templateId)!==selectedTemplate.id)throw Error('替换正文须保持当前伙伴身份；其他人格请建立新伙伴');}
+    if(profile.personaParameterValues!==undefined){const current=selectedTemplate?selectedTemplate.profile:getPartnerPersonaSnapshot(this.engine.state,partnerId).profile;if(!current)throw Error('所选人格尚未采用参数配置');updatePartnerPersonaProfile(current,profile.personaParameterValues);}
     const update=structuredClone(profile),personaBefore=getPartnerPersonaParameters(getPartnerPersonaSnapshot(this.engine.state,partnerId));
     const normalized=(value:string|undefined)=>value?.trim()?value:undefined;
     const edits=Object.entries(update.preferences?.persona??{}).filter(([key,value])=>normalized(value)!==normalized(personaBefore[key as keyof typeof personaBefore]));
@@ -275,6 +289,7 @@ export class ApplicationActions {
     }
     await this.engine.editScopedState({collections:{partners:[partnerId],partnerPersonaVersions:[]},...(modelService?{fields:['settings'] as const}:{})},state=>{
       const partner=state.partners.find(p=>p.id===partnerId);if(!partner)throw Error('伙伴不存在');
+      if(moment&&moment.personaVersionId!==partner.personaVersionId)throw Error('伙伴设定已更新，请重新打开相处方式后保存当前心情');
       if(update.name!==undefined)partner.name=update.name.trim();
       if(update.preferences!==undefined){
         const current=getPartnerPersonaParameters(getPartnerPersonaSnapshot(state,partnerId)),fixed=new Set(partner.preferences?.fixedPersona??[]);
@@ -283,8 +298,10 @@ export class ApplicationActions {
         const {persona:_,fixedPersona:__,...preferences}=update.preferences;partner.preferences={...partner.preferences,...preferences};
       }
       if(update.personaTemplateId!==undefined)replacePartnerPersonaFromTemplate(state,partnerId,update.personaTemplateId);
+      if(update.personaParameterValues!==undefined)revisePartnerPersonaProfile(state,partnerId,update.personaParameterValues);
       if(update.avatar)partner.avatar=update.avatar;
       if(modelService){partner.modelService=modelService;state.settings.services.push(structuredClone(modelService));}
+      if(moment)applyUserPartnerMoment(partner,moment.patch,'user-moment:'+crypto.randomUUID(),Date.now());
     });
   }
   async initializePartnerModels(service?:Service){
@@ -295,8 +312,8 @@ export class ApplicationActions {
     for(const id of ids){const authority=await this.host<HostServiceMetadata>('bindModelService',{sourceId:selected.id});models.set(id,structuredClone(validateService({...serviceFromHost(authority),enabled:true,fallback:false})));}
     await this.engine.editScopedState({collections:{partners:ids},fields:['settings']},state=>{for(const partner of state.partners){const model=models.get(partner.id);if(model&&!partner.modelService){partner.modelService=model;state.settings.services.push(structuredClone(model));}}});
   }
-  async adoptPartnerPersona(partnerId:string,templateId:string){
-    await this.engine.editScopedState({collections:{partners:[partnerId],partnerPersonaVersions:[]}},state=>{adoptPartnerTemplate(state,partnerId,templateId);});
+  async adoptPartnerPersona(partnerId:string,templateId:string,templateVersion?:string){
+    await this.engine.editScopedState({collections:{partners:[partnerId],partnerPersonaVersions:[]}},state=>{adoptPartnerTemplate(state,partnerId,templateId,undefined,templateVersion);});
   }
   async createPartner(templateId:string){
     let partnerId='';await this.engine.editScopedState({collections:{partners:'all',partnerPersonaVersions:[]}},state=>{if(state.partners.length===1)state.partners[0].legacyUnlabelled=true;partnerId=createPartnerFromTemplate(state,templateId).id;});await this.initializePartnerModels();return partnerId;
@@ -435,7 +452,7 @@ export class ApplicationActions {
     this.restoring = true;
     try {
     await restoreBackup(raw, this.engine.state, this.engine.store); // Reject an invalid file before ending the active scene.
-    this.configurationEpoch++; this.searchEpoch++; this.engine.stop();
+    this.configurationEpoch++; this.searchEpoch++; await this.engine.settleBulkPreparation();await this.engine.stop();
     await this.engine.replaceFromBackup(raw);
     let secretError: string | undefined;
     if (includeKeys) {
@@ -505,7 +522,7 @@ export class LocalApplication implements ApplicationClient {
       this.cached=freezeData({...previous,...projection,revision:this.revision,projectionPending:true,projectionError:undefined,
         activities:previous?.activities??[],recentPublications:this.committedProjection.withdrawalsPending?[]:previous?.recentPublications??[],conversationContinuity:previous?.conversationContinuity??[],
         readingFlow:previous?.readingFlow??{pendingChars:0,activeChars:0,foregroundPending:0,deferredExpressions:0,sceneSavePending:false,sceneSaveBookIds:[],sceneRestoreBookIds:[],sceneReceiptBookIds:[]},
-        session:engine.session?{...engine.session}:undefined,busy:engine.busy,status:engine.status,progress:engine.progress?{...engine.progress}:undefined,readingControl:engine.readingControl,
+        session:engine.session?{...engine.session}:undefined,busy:engine.busy||engine.bulkPreparationRunning,status:engine.status,progress:engine.progress?{...engine.progress}:undefined,readingControl:engine.readingControl,bulkPreparation:engine.bulkPreparationObservations(),
         lastLatency:engine.lastLatency,lastObservation:engine.lastObservation,locatedPosition:engine.locatedPosition?{...engine.locatedPosition}:undefined,recoveryRevision:engine.recoveryRevision,
         webPausedReason:engine.webPausedReason,connectionAvailable:engine.connectionAvailable,
         recording:runtime.recording,voiceDraft:runtime.voiceDraft,captureStarting:runtime.captureStarting,voiceActive:runtime.voiceActive});
@@ -544,7 +561,7 @@ export class LocalApplication implements ApplicationClient {
         const recentPublications=this.publicationProjection.read(committed);
         this.cached=freezeData({revision:this.revision,...projection,recentPublications,conversationContinuity:engine.conversationContinuity(),
           session:engine.session?{...engine.session}:undefined,
-          activities,busy:engine.busy,status:engine.status,progress:engine.progress?{...engine.progress}:undefined,readingFlow,readingControl:engine.readingControl,
+          activities,busy:engine.busy||engine.bulkPreparationRunning,status:engine.status,progress:engine.progress?{...engine.progress}:undefined,readingFlow,readingControl:engine.readingControl,bulkPreparation:engine.bulkPreparationObservations(),
           lastLatency:engine.lastLatency,lastObservation:engine.lastObservation,locatedPosition:engine.locatedPosition?{...engine.locatedPosition}:undefined,recoveryRevision:engine.recoveryRevision,
           webPausedReason:engine.webPausedReason,connectionAvailable:engine.connectionAvailable,
           recording:this.runtime.recording,voiceDraft:this.runtime.voiceDraft,captureStarting:this.runtime.captureStarting,voiceActive:this.runtime.voiceActive});
@@ -554,7 +571,7 @@ export class LocalApplication implements ApplicationClient {
       const conversation=this.conversationProjection.read(engine.state,false);
       const state = structuredClone({ ...visibleState,usage:engine.state.usage.map(({maintenanceDispatch,agentResponse,...usage})=>usage),publishedViews:engine.state.books.flatMap(book=>currentPublishedViews(engine.state,book)).map(({formationSources,...view})=>view),chats:conversation.chats, memories: engine.state.memories.map(memorySummary), books: engine.state.books.map(({ text,residentRanges, ...book }) => ({ ...book, textLength: bookLength({ text, ...book }) })) });
       this.cached = freezeData({ revision: this.revision, state,conversationMessages:conversation.conversationMessages,conversationStatistics:conversation.conversationStatistics,conversationContinuity:engine.conversationContinuity(),recentPublications:recentPublishedReplies(engine.state),questionProgress:(engine.state.queryCheckpoints??[]).filter(q=>q.status!=='consumed').map(q=>({questionId:q.questionId,status:q.status,receiptPending:!!q.pendingReceipt,pendingRequestId:q.pendingReceipt?.usageId,blockedReason:q.blockedReason})),readingViews:engine.state.books.map(book=>({bookId:book.id,progress:viewProgress(engine.state,book)})),session: engine.session ? { ...engine.session } : undefined,
-        activities,maintenanceProgress:engine.maintenanceProgress,busy: engine.busy, status: engine.status, progress: engine.progress ? { ...engine.progress } : undefined, readingFlow,readingControl:engine.readingControl,
+        activities,maintenanceProgress:engine.maintenanceProgress,busy: engine.busy||engine.bulkPreparationRunning, status: engine.status, progress: engine.progress ? { ...engine.progress } : undefined, readingFlow,readingControl:engine.readingControl,bulkPreparation:engine.bulkPreparationObservations(),
         lastLatency: engine.lastLatency, lastObservation: engine.lastObservation, locatedPosition: engine.locatedPosition ? { ...engine.locatedPosition } : undefined, recoveryRevision: engine.recoveryRevision,
         webPausedReason: engine.webPausedReason, connectionAvailable: engine.connectionAvailable,
         recording: this.runtime.recording, voiceDraft: this.runtime.voiceDraft, captureStarting: this.runtime.captureStarting, voiceActive: this.runtime.voiceActive });

@@ -1,26 +1,44 @@
 import type {Book,Chat,Evidence,Range,State} from './types.ts';
 import {covers,mergeRanges} from './books.ts';
-import {isEvidenceAllowed,memoryIsForgotten} from './context.ts';
-import {chatBelongsToPartner} from './discussion-recall.ts';
+import {createEvidenceChecker,isEvidenceAllowed,memoryIsForgotten} from './context.ts';
+import {chatBelongsToPartner,conversationBelongsToPartner} from './discussion-recall.ts';
 import {hashText} from './text-hash.ts';
 import {bookVersionAllowsRange} from './book-versions.ts';
 import {validateMessageEmojiReactions} from './message-reactions.ts';
+import type {MaterialExposureReceipt} from './material-projection.ts';
 
 export type ParagraphCommentProposal={sourceId:string;quote:string;text:string};
 export type ReadingExpression={text:string;sourceId?:string;quote?:string}|{comment:string};
 export type ParagraphAnchor=Evidence&{quote:string;hash:string};
+export type ParagraphPassage={text:string;evidence:Evidence};
+/** Use the frozen dispatch's original bodies. A registered passage can be
+ * absent from that dispatch or survive there only as an exact prefix. */
+export function paragraphPassagesForRequest(passages:ReadonlyMap<string,ParagraphPassage>,receipts:readonly MaterialExposureReceipt[]|undefined,requestId:string|undefined):Map<string,ParagraphPassage>|undefined{
+  if(!requestId)return;
+  const materials=receipts?.find(receipt=>receipt.requestId===requestId&&receipt.purpose===undefined)?.materials;
+  if(!materials)return;
+  const exposed=new Map<string,ParagraphPassage>();
+  for(const item of materials){
+    if(item.kind!=='original'||item.mode==='preview'||item.ranges?.length!==1)continue;
+    const passage=passages.get(item.id),[range]=item.ranges;
+    if(!passage||item.version!==passage.evidence.version||range.start!==passage.evidence.start||range.end>passage.evidence.end||item.chars!==range.end-range.start||item.chars<1||item.chars>passage.text.length)continue;
+    if((exposed.get(item.id)?.text.length??0)>=item.chars)continue;
+    exposed.set(item.id,{text:passage.text.slice(0,item.chars),evidence:{...passage.evidence,end:range.end}});
+  }
+  return exposed;
+}
 export type ParagraphCommentView={partnerId?:string;presentationReceipt?:Chat['presentationReceipt'];emojiReactions?:Chat['emojiReactions'];recoveredFrom?:Chat['recoveredFrom'];id:string;text:string;role:'user'|'assistant';anchor:ParagraphAnchor;createdAt:number;formationRanges:Range[];formedThrough:number;status:'current'|'outdated';outdatedBy?:string;sharedChatId?:string;replyTo?:string;paragraphCommentId?:string;liked:boolean;delivery?:Chat['delivery'];replyChatId?:string;sessionId:string;receiptPending:boolean};
 export type UserParagraphComment={range:Range;version:string;quote:string;text:string;parentId?:string};
 export type ParagraphCommentQuery={ranges?:Range[];cursor?:string};
 export type ParagraphCommentResult={items:ParagraphCommentView[];nextCursor?:string};
-export const paragraphCommentsSchema={type:'array',description:'按需发表在原文旁的伙伴段评，可省略或为空；不是用户发言或私人理解。sourceId须本轮实际p编号，quote逐字取自该段。',items:{type:'object',properties:{sourceId:{type:'string',pattern:'^p[1-9][0-9]*$'},quote:{type:'string',minLength:1},text:{type:'string',minLength:1,maxLength:20000}},required:['sourceId','quote','text'],additionalProperties:false}};
-export const readingExpressionSchema={oneOf:[{type:'object',properties:{text:{type:'string',minLength:1,maxLength:1800}},required:['text'],additionalProperties:false},{type:'object',properties:{text:{type:'string',minLength:1,maxLength:1800},sourceId:{type:'string',pattern:'^p[1-9][0-9]*$',description:'本任务实际已提供的完整原段p编号；省略quote时锚定该完整原段。'},quote:{type:'string',minLength:1,description:'可选：逐字短引，将锚点缩小到该p原段内唯一匹配的子句。'}},required:['text','sourceId'],additionalProperties:false},{type:'object',properties:{comment:{type:'string',pattern:'^c[1-9][0-9]*$',description:'分享同包paragraphComments第N条，复用其原文，不重复写段评。'}},required:['comment'],additionalProperties:false}]};
+export const paragraphCommentsSchema={type:'array',description:'按需发表在原文旁的伙伴段评，可省略或为空；不是用户发言或私人理解。sourceId须本轮实际p编号，quote逐字取自该段。',items:{type:'object',properties:{sourceId:{type:'string',pattern:'^p[1-9][0-9]*$'},quote:{type:'string',minLength:1},text:{type:'string',minLength:1}},required:['sourceId','quote','text'],additionalProperties:false}};
+export const readingExpressionSchema={oneOf:[{type:'object',properties:{text:{type:'string',minLength:1}},required:['text'],additionalProperties:false},{type:'object',properties:{text:{type:'string',minLength:1},sourceId:{type:'string',pattern:'^p[1-9][0-9]*$',description:'本任务实际已提供的完整原段p编号；省略quote时锚定该完整原段。'},quote:{type:'string',minLength:1,description:'可选：逐字短引，将锚点缩小到该p原段内唯一匹配的子句。'}},required:['text','sourceId'],additionalProperties:false},{type:'object',properties:{comment:{type:'string',pattern:'^c[1-9][0-9]*$',description:'分享同包paragraphComments第N条，复用其原文，不重复写段评。'}},required:['comment'],additionalProperties:false}]};
 export function parseParagraphComments(raw:unknown):ParagraphCommentProposal[]|undefined{
   if(raw===undefined)return;
   if(!Array.isArray(raw))throw Error('paragraphComments须为数组，可省略或为空；原答保持');
   return raw.map((value,index)=>{
     const field=`paragraphComments[${index}]`;
-    if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['sourceId','quote','text'].includes(k))||typeof value.sourceId!=='string'||!/^p[1-9]\d*$/.test(value.sourceId)||typeof value.quote!=='string'||!value.quote.trim()||typeof value.text!=='string'||!value.text.trim()||value.text.length>20000)throw Error(`${field}须包含实际sourceId、逐字quote与完整text；原答保持`);
+    if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['sourceId','quote','text'].includes(k))||typeof value.sourceId!=='string'||!/^p[1-9]\d*$/.test(value.sourceId)||typeof value.quote!=='string'||!value.quote.trim()||typeof value.text!=='string'||!value.text.trim())throw Error(`${field}须包含实际sourceId、逐字quote与完整text；原答保持`);
     return{sourceId:value.sourceId,quote:value.quote,text:value.text};
   });
 }
@@ -28,29 +46,51 @@ export function parseReadingExpression(raw:unknown,comments:readonly ParagraphCo
   if(raw===undefined)return;
   if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('reaction须为{text}或{comment:"cN"}；原答保持');
   const value=raw as Record<string,unknown>,keys=Object.keys(value);
-  if(keys.every(k=>['text','sourceId','quote'].includes(k))&&typeof value.text==='string'&&value.text.trim()&&value.text.length<=1800){if(value.sourceId===undefined&&value.quote===undefined)return{text:value.text};if(typeof value.sourceId==='string'&&/^p[1-9]\d*$/.test(value.sourceId)&&(value.quote===undefined||typeof value.quote==='string'&&value.quote.trim()))return{text:value.text,sourceId:value.sourceId,...(typeof value.quote==='string'?{quote:value.quote}:{})};}
+  if(keys.every(k=>['text','sourceId','quote'].includes(k))&&typeof value.text==='string'&&value.text.trim()){if(value.sourceId===undefined&&value.quote===undefined)return{text:value.text};if(typeof value.sourceId==='string'&&/^p[1-9]\d*$/.test(value.sourceId)&&(value.quote===undefined||typeof value.quote==='string'&&value.quote.trim()))return{text:value.text,sourceId:value.sourceId,...(typeof value.quote==='string'?{quote:value.quote}:{})};}
   if(keys.length===1&&keys[0]==='comment'&&typeof value.comment==='string'&&/^c[1-9]\d*$/.test(value.comment)&&comments[Number(value.comment.slice(1))-1])return{comment:value.comment};
-  throw Error('reaction须为完整短text，或同包paragraphComments的有效cN；原答保持');
+  throw Error('reaction须为完整text，或同包paragraphComments的有效cN；原答保持');
 }
 export function expressionText(reaction:ReadingExpression|undefined,comments:readonly ParagraphCommentProposal[]=[]):string|undefined{return reaction&&('text'in reaction?reaction.text:comments[Number(reaction.comment.slice(1))-1]?.text);}
 /** An explicit p handle anchors only its actual supplied original. An omitted
  * quote selects that complete paragraph without changing the saved answer. */
-export function resolveReadingExpressionRange(book:Book,reaction:Extract<ReadingExpression,{text:string}>,passages:ReadonlyMap<string,{text:string;evidence:Evidence}>,extra:Range[]=[]):Omit<ParagraphAnchor,'hash'>|undefined{
+export function resolveReadingExpressionRange(book:Book,reaction:Extract<ReadingExpression,{text:string}>,passages:ReadonlyMap<string,ParagraphPassage>,extra:Range[]=[],exposedPassages?:ReadonlyMap<string,ParagraphPassage>):Omit<ParagraphAnchor,'hash'>|undefined{
   if(!reaction.sourceId)return;
   const passage=passages.get(reaction.sourceId);
   if(!passage)throw Error('reaction.sourceId未在本轮实际获准原文中提供；请使用已给p编号');
-  return resolveParagraphRanges(book,[{text:reaction.text,sourceId:reaction.sourceId,quote:reaction.quote??passage.text}],passages,'reaction',extra)[0];
+  return resolveParagraphRanges(book,[{text:reaction.text,sourceId:reaction.sourceId,quote:reaction.quote??passage.text}],passages,'reaction',extra,reaction.quote===undefined?undefined:exposedPassages)[0];
 }
-export function resolveParagraphRanges(book:Book,comments:readonly ParagraphCommentProposal[],passages:ReadonlyMap<string,{text:string;evidence:Evidence}>,fieldPrefix='paragraphComments',extra:import('./types.ts').Range[]=[]):Omit<ParagraphAnchor,'hash'>[]{
+function uniqueExposedQuoteStart(quote:string,passages:ReadonlyMap<string,ParagraphPassage>,allowed:(passage:ParagraphPassage)=>boolean):number|undefined{
+  // Overlapping excerpts can contain the same original characters.
+  // Ambiguity depends on positions in the book, independent of p labels.
+  let start:number|undefined;
+  for(const passage of passages.values()){
+    if(!allowed(passage))continue;
+    for(let match=passage.text.indexOf(quote);match>=0;match=passage.text.indexOf(quote,match+1)){
+      const position=passage.evidence.start+match;
+      if(start!==undefined&&start!==position)return;
+      start=position;
+    }
+  }
+  return start;
+}
+export function resolveParagraphRanges(book:Book,comments:readonly ParagraphCommentProposal[],passages:ReadonlyMap<string,ParagraphPassage>,fieldPrefix='paragraphComments',extra:Range[]=[],exposedPassages?:ReadonlyMap<string,ParagraphPassage>):Omit<ParagraphAnchor,'hash'>[]{
+  const checkEvidence=createEvidenceChecker(book,extra);
+  const allowed=(passage:ParagraphPassage|undefined):passage is ParagraphPassage=>!!passage&&checkEvidence([passage.evidence]);
   return comments.map((comment,index)=>{
     const passage=passages.get(comment.sourceId),field=fieldPrefix==='reaction'?'reaction':`${fieldPrefix}[${index}]`;
-    if(!passage||passage.evidence.bookId!==book.id||!bookVersionAllowsRange(book,passage.evidence.version,passage.evidence)||!isEvidenceAllowed(book,[passage.evidence],extra))throw Error(`${field}.sourceId未在本轮实际获准原文中提供；请使用已给p编号`);
+    if(!allowed(passage))throw Error(`${field}.sourceId未在本轮实际获准原文中提供；请使用已给p编号`);
     const offset=passage.text.indexOf(comment.quote);
-    if(offset<0||passage.text.indexOf(comment.quote,offset+1)>=0){
-      const matches=[...passages].filter(([,p])=>p.evidence.bookId===book.id&&bookVersionAllowsRange(book,p.evidence.version,p.evidence)&&isEvidenceAllowed(book,[p.evidence],extra)&&p.text.includes(comment.quote)&&p.text.indexOf(comment.quote,p.text.indexOf(comment.quote)+1)<0).map(([sourceId])=>sourceId);
+    let start:number|undefined;
+    if(offset>=0){
+      if(passage.text.indexOf(comment.quote,offset+1)<0)start=passage.evidence.start+offset;
+    }else if(comment.quote&&!/[\r\n]/.test(comment.quote)&&exposedPassages&&allowed(exposedPassages.get(comment.sourceId))){
+      start=uniqueExposedQuoteStart(comment.quote,exposedPassages,allowed);
+    }
+    if(start===undefined){
+      const matches=[...passages].filter(([,p])=>allowed(p)&&p.text.includes(comment.quote)&&p.text.indexOf(comment.quote,p.text.indexOf(comment.quote)+1)<0).map(([sourceId])=>sourceId);
       throw Error(`${field}.quote须在${comment.sourceId}内唯一逐字匹配；保留表达正文。`+(matches.length?`原quote在这些已供原文编号中唯一匹配：${matches.join('、')}；请核对sourceId后提交，不必重写表达。`:`该编号的实际原文如下，请从中选唯一逐字短引：${JSON.stringify(passage.text)}`));
     }
-    return{bookId:book.id,version:book.version,start:passage.evidence.start+offset,end:passage.evidence.start+offset+comment.quote.length,quote:comment.quote};
+    return{bookId:book.id,version:book.version,start,end:start+comment.quote.length,quote:comment.quote};
   });
 }
 export function paragraphCommentAllowed(state:State,book:Book,chat:Chat,seen=new Set<string>()):boolean{
@@ -81,7 +121,18 @@ export async function validateParagraphChats(state:State):Promise<void>{
     if(c.expressionContract!==undefined&&(c.expressionContract!=='paragraph-expressions-v1'||c.role!=='assistant'))throw Error('伙伴表达合同标记无效');
     if(c.publication!==undefined){
       const p=c.publication,o=p?.scene;
-      if(c.role!=='assistant'||!p||Object.keys(p).some(k=>!['status','reason','dueAt','scene','destination'].includes(k))||!['published','deferred','obsolete','save-failed'].includes(p.status)||p.destination!==undefined&&p.destination!=='paragraph'||p.reason!==undefined&&typeof p.reason!=='string'||p.dueAt!==undefined&&(!Number.isFinite(p.dueAt)||p.dueAt<0)||o&&(!o.instanceId||!o.sessionId||!Number.isSafeInteger(o.generation)||!Number.isSafeInteger(o.dialogueRevision)||!o.usageId||!o.requestKey||!/^[a-f0-9]{64}$/.test(o.stampHash)))throw Error('表达保存或交付状态无效');
+      if(c.role!=='assistant'||!p||Object.keys(p).some(k=>!['status','reason','dueAt','scene','destination','publishedAt'].includes(k))||!['published','deferred','obsolete','save-failed'].includes(p.status)||p.destination!==undefined&&p.destination!=='paragraph'||p.reason!==undefined&&typeof p.reason!=='string'||p.dueAt!==undefined&&(!Number.isFinite(p.dueAt)||p.dueAt<0)||p.publishedAt!==undefined&&(p.status!=='published'||!Number.isSafeInteger(p.publishedAt)||p.publishedAt<0)||o&&(!o.instanceId||!o.sessionId||!Number.isSafeInteger(o.generation)||!Number.isSafeInteger(o.dialogueRevision)||!o.usageId||!o.requestKey||!/^[a-f0-9]{64}$/.test(o.stampHash)))throw Error('表达保存或交付状态无效');
+    }
+    if(c.readerPosition!==undefined){
+      const p=c.readerPosition;
+      if(!p||typeof p.version!=='string'||!p.version||!Number.isSafeInteger(p.offset)||p.offset<1)throw Error('交流位置无效');
+      if(c.role==='user'){
+        const book=state.books.find(book=>book.id===c.bookId),conversation=state.conversations.find(value=>value.id===c.sessionId&&value.bookId===c.bookId),ranges=c.formationRanges;
+        if(!book||!conversation||!c.partnerId||!conversationBelongsToPartner({...state,partnerId:c.partnerId},conversation)||conversation.kind==='discussion'||
+          c.presentation||c.paragraphCommentId||c.futureGrant||c.expansionOf||c.input==='voice'||!Array.isArray(ranges)||ranges.at(-1)?.end!==p.offset||
+          ranges.some((range,i)=>!range||!bookVersionAllowsRange(book,p.version,range)||i>0&&ranges[i-1].end>=range.start))
+          throw Error('读者原话没有对应的共读位置');
+      }else if(c.role!=='assistant')throw Error('交流发表位置无效');
     }
     if(c.paragraphCommentId!==undefined&&(typeof c.paragraphCommentId!=='string'||!c.paragraphCommentId))throw Error('引用段评编号无效');
     if(c.presentation!==undefined&&c.presentation!=='paragraph')throw Error('伙伴表达展示类型无效');

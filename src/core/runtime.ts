@@ -182,7 +182,7 @@ export class ReadingRuntime {
       }
       if (name === 'source' && typeof p.active === 'boolean') this.engine.sourceActive(p.active);
       if (name === 'stop') await this.engine.stop();
-      if (name === 'quiet') await this.engine.quiet(!this.engine.session?.quiet);
+      if (name === 'quiet') await this.engine.quiet();
       if (name === 'openConversation') this.post({ kind: 'openConversation', bookId: anchor.bookId, sessionId: anchor.sessionId, generation: anchor.generation });
       if (name === 'captureStopped') {
         this.capture = undefined; this.lastStatus = ''; this.engine.observing(false);

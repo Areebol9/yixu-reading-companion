@@ -7,15 +7,35 @@ const subscribe = (channel, listener) => {
   return () => ipcRenderer.removeListener(channel, handler);
 };
 const automaticListeners = new Set(), automaticPending = new Map();
+let flushReadingStorage;
+ipcRenderer.on('yixu:flush-reading-storage', async (_event, id) => {
+  let ok = false;
+  try {
+    if (flushReadingStorage) { await flushReadingStorage(); ok = true; }
+  } catch { /* The current renderer retains its unsaved text. */ }
+  await ipcRenderer.invoke('yixu:reading-storage-flushed', id, ok).catch(() => {});
+});
 ipcRenderer.on('yixu:auto-reading-request', (_event, request) => {
   automaticPending.set(request.id, request);
   for (const listener of automaticListeners) listener(request);
 });
 contextBridge.exposeInMainWorld('yixuDesktop', Object.freeze({
+  integratedTitleBar: process.platform === 'win32',
+  popupApplicationMenu: (group, x, y) => ipcRenderer.invoke('yixu:popup-application-menu', group, x, y),
+  onApplicationSettingsRequested: listener => subscribe('yixu:application-settings-requested', listener),
   getLanguage: () => ipcRenderer.invoke('yixu:get-language'),
   setLanguage: language => ipcRenderer.invoke('yixu:set-language', language),
+  getAppearance: () => ipcRenderer.invoke('yixu:get-appearance'),
+  setAppearance: value => ipcRenderer.invoke('yixu:set-appearance', value),
   getWindowState: () => ipcRenderer.invoke('yixu:window-state'),
+  getStartupPalette: () => ipcRenderer.invoke('yixu:get-startup-palette'),
   getStartupStatus: () => ipcRenderer.invoke('yixu:startup-status'),
+  chooseReadingStorageLocation: () => ipcRenderer.invoke('yixu:choose-reading-storage-location'),
+  onBeforeReadingStorageChange: listener => {
+    if (typeof listener !== 'function') throw new TypeError('listener must be a function');
+    flushReadingStorage = listener;
+    return () => { if (flushReadingStorage === listener) flushReadingStorage = undefined; };
+  },
   chooseReadingProjectDirectory: current => ipcRenderer.invoke('yixu:choose-reading-project-directory',current),
   openReadingProjectDirectory: directory => ipcRenderer.invoke('yixu:open-reading-project-directory',directory),
   useLocalLibrary: () => ipcRenderer.invoke('yixu:use-local-library'),

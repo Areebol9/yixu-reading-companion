@@ -1,48 +1,92 @@
-import {useEffect,useRef} from 'react';
+import {useEffect,useRef,useSyncExternalStore,type ReactNode} from 'react';
 import type {WorkbenchClient,WorkbenchParagraphComment} from './contract.ts';
-import {observeReplyVisibility,visibleReplyRange} from './reply-visibility.ts';
-import type {Chat} from '../core/types.ts';
+import {observeReplyVisibility,visibleReplyRange,visibleReplyRanges} from './reply-visibility.ts';
+import type {Chat,Range} from '../core/types.ts';
 import {bookVersionAllowsRange} from '../core/book-versions.ts';
+import {covers,mergeRanges,subtractRanges} from '../core/books.ts';
+import {validReplyRange} from '../core/chat-presentation.ts';
 import {MarkdownMessage} from './MarkdownMessage.tsx';
+import {manualReadingVisible} from './desktop-window.ts';
 
-export function ReplyVisibility({chatId,client,text,visible,confirmed,recordTiming=true,paragraphComment,message}:{chatId:string;client:WorkbenchClient;text:string;visible:boolean;confirmed:boolean;recordTiming?:boolean;paragraphComment?:WorkbenchParagraphComment;message?:Pick<Chat,'id'|'bookId'|'role'|'presentationReceipt'>}){
-  const content=useRef<HTMLDivElement>(null),recorded=useRef({chatId,timing:confirmed,seen:false});
-  const paragraph=useRef(paragraphComment);paragraph.current=paragraphComment;
-  const supplied=useRef(message);supplied.current=message;
+export function replyWindowInFront():boolean{
+  return typeof document!=='undefined'&&document.visibilityState==='visible'&&document.hasFocus();
+}
+function observeReplyWindow(change:()=>void){
+  window.addEventListener('focus',change);window.addEventListener('blur',change);
+  document.addEventListener('visibilitychange',change);
+  return()=>{window.removeEventListener('focus',change);window.removeEventListener('blur',change);document.removeEventListener('visibilitychange',change);};
+}
+const noReplyWindow=()=>false;
+export function useReplyWindowInFront(){return useSyncExternalStore(observeReplyWindow,replyWindowInFront,noReplyWindow);}
+
+type Message=Pick<Chat,'id'|'bookId'|'role'|'chatDisplay'|'presentationReceipt'>;
+export function ReplyVisibility({chatId,streamId,client,text,visible,confirmed,recordTiming=true,paragraphComment,message,children,onObserved}:{chatId?:string;streamId?:string;client:WorkbenchClient;text:string;visible:boolean;confirmed?:boolean;recordTiming?:boolean;paragraphComment?:WorkbenchParagraphComment;message?:Message;children?:ReactNode;onObserved?:(source:string,ranges:Range[])=>void}){
+  const content=useRef<HTMLDivElement>(null);
+  const recorded=useRef<{scope?:string;timing:boolean;seen:boolean;ranges:Range[]}>({timing:false,seen:false,ranges:[]});
+  const latest=useRef({message,paragraphComment,text,visible,confirmed,onObserved});latest.current={message,paragraphComment,text,visible,confirmed,onObserved};
+  const paragraph=!!paragraphComment,exact=paragraph||!!streamId||!!message?.chatDisplay,identity=chatId??streamId;
+  const archiveId=client.getSnapshot().sessionId;
   useEffect(()=>{
-    if(recorded.current.chatId!==chatId)recorded.current={chatId,timing:confirmed,seen:false};
-    if(confirmed)recorded.current.timing=true;
-    const element=content.current,scroller=element?.closest<HTMLElement>('.companion-conversation,.inline-note-content,.drawer-content');
-    if(!visible||!element||!scroller||!text.trim())return;
+    const scope=JSON.stringify([archiveId,identity]);
+    if(recorded.current.scope!==scope)recorded.current={scope,timing:false,seen:false,ranges:[]};
+    const receipt=recorded.current;
+    const element=content.current,scroller=element?.closest<HTMLElement>(paragraph?'.inline-note-content,.drawer-content':'.companion-conversation,.inline-note-content,.drawer-content');
+    if(!visible||!element||!scroller||!identity)return;
     const currentTarget=()=>{
-      const snapshot=client.getSnapshot(),comment=paragraph.current;
+      const snapshot=client.getSnapshot(),comment=latest.current.paragraphComment;
+      if(snapshot.sessionId!==archiveId)return;
       if(comment){
         const book=snapshot.book;
-        if(comment.id!==chatId||!book||comment.anchor.bookId!==book.id||!bookVersionAllowsRange(book,comment.anchor.version,comment.anchor))return;
-        // This view was validated by listParagraphComments. The write command
-        // checks its current source, partner and publication again on the host.
+        if(comment.id!==chatId||comment.text!==latest.current.text||!book||comment.anchor.bookId!==book.id||
+          !bookVersionAllowsRange(book,comment.anchor.version,comment.anchor)||!covers(book.known,comment.anchor))return;
         return {bookId:book.id,role:comment.role,presentationReceipt:comment.presentationReceipt};
       }
-      const chat=snapshot.app.state.chats.find(item=>item.id===chatId)??supplied.current;
+      const chat=snapshot.app.state.chats.find(item=>item.id===chatId)??latest.current.message;
       if(!chat||chat.id!==chatId||chat.bookId!==snapshot.book?.id)return;
-      // Recent and explicitly paged rows are human-visible history. The host
-      // remains responsible for the write's current publication/alias authority.
       return{bookId:chat.bookId,role:chat.role,presentationReceipt:chat.presentationReceipt};
     };
-    if(currentTarget()?.presentationReceipt?.seenAt!==undefined)recorded.current.seen=true;
-    if(recorded.current.seen&&(!recordTiming||recorded.current.timing))return;
-    let frame=0;
-    const observation=observeReplyVisibility({measure:()=>visibleReplyRange(element,scroller,text),record:async range=>{
-      const target=currentTarget();if(!target||target.role!=='assistant')return false;
-      if(!recorded.current.seen){await client.recordMessagePresentation(target.bookId,chatId,'seen');recorded.current.seen=true;}
-      if(recordTiming&&!recorded.current.timing){const accepted=await client.recordVisible(chatId,range.start,range.end);if(accepted)recorded.current.timing=true;}
-      return recorded.current.seen&&(!recordTiming||recorded.current.timing);
+    let frame=0,intersecting=!paragraph;
+    const observation=observeReplyVisibility({continuous:exact,measure:()=>{
+      if(!intersecting||!latest.current.visible||!replyWindowInFront()||!manualReadingVisible())return;
+      const source=latest.current.text;if(!source.trim())return;
+      const target=currentTarget();
+      if(paragraph&&target?.role!=='assistant')return;
+      receipt.timing||=!!latest.current.confirmed;
+      receipt.seen||=target?.presentationReceipt?.seenAt!==undefined;
+      if(!exact){if(receipt.seen&&(!recordTiming||receipt.timing))return;const range=visibleReplyRange(element,scroller,source);return range?{source,ranges:[range]}:undefined;}
+      const known=mergeRanges([...receipt.ranges,...(target?.presentationReceipt?.visibleRanges??[])]);
+      const visibleRanges=visibleReplyRanges(element,scroller,source);
+      const measured=mergeRanges(visibleRanges);
+      const ranges=(paragraph?subtractRanges(measured,known).filter(range=>validReplyRange(source,range)):measured.filter(range=>!covers(known,range))).slice(0,256);
+      if(ranges.length)latest.current.onObserved?.(source,ranges);
+      return ranges.length?{source,ranges}:undefined;
+    },record:async({source,ranges})=>{
+      if(!latest.current.visible||!replyWindowInFront()||!manualReadingVisible()||client.getSnapshot().sessionId!==archiveId)return false;
+      if(streamId){
+        if(!await client.recordStreamVisible(streamId,ranges.map(range=>({...range,text:source.slice(range.start,range.end)}))))return false;
+      }else{
+        const target=currentTarget();if(!chatId||!target||target.role!=='assistant')return false;
+        // Measure the arrival before storage work so first-visible timing describes
+        // the rendered reply. Both writes must succeed before the range is cached.
+        const first=ranges[0];
+        if(recordTiming&&!receipt.timing)receipt.timing=await client.recordVisible(chatId,first.start,first.end);
+        if(exact||!receipt.seen){await client.recordMessagePresentation(target.bookId,chatId,'seen',exact?ranges:undefined);receipt.seen=true;}
+        if(recordTiming&&!receipt.timing)return false;
+      }
+      if(exact)receipt.ranges=mergeRanges([...receipt.ranges,...ranges]);
+      return true;
     },schedule:callback=>setTimeout(callback,1500),cancel:handle=>clearTimeout(handle as ReturnType<typeof setTimeout>)});
-    const check=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(observation.check);};
-    const intersection=new IntersectionObserver(check,{root:scroller,threshold:0}),resize=new ResizeObserver(check);
-    intersection.observe(element);resize.observe(element);resize.observe(scroller);
-    scroller.addEventListener('scroll',check);window.addEventListener('resize',check);window.addEventListener('scroll',check,true);window.addEventListener('focus',check);document.addEventListener('visibilitychange',check);check();
-    return()=>{observation.stop();cancelAnimationFrame(frame);intersection.disconnect();resize.disconnect();scroller.removeEventListener('scroll',check);window.removeEventListener('resize',check);window.removeEventListener('scroll',check,true);window.removeEventListener('focus',check);document.removeEventListener('visibilitychange',check);};
-  },[chatId,client,text,visible,confirmed,recordTiming,paragraphComment?.anchor.bookId,paragraphComment?.presentationReceipt?.seenAt]);
-  return <div ref={content} data-reply-text={chatId}><MarkdownMessage text={text}/></div>;
+    // A second frame follows the commit's paint opportunity. A hidden or
+    // covered element is measured again after either visibility state changes.
+    const check=()=>{if(intersecting&&!frame)frame=requestAnimationFrame(()=>{frame=requestAnimationFrame(()=>{frame=0;observation.check();});});};
+    const intersection=new IntersectionObserver(entries=>{
+      if(paragraph)intersecting=entries.some(entry=>entry.target===element&&entry.isIntersecting);
+      check();
+    },{root:scroller,threshold:0}),resize=new ResizeObserver(check),mutation=new MutationObserver(check);
+    intersection.observe(element);resize.observe(element);resize.observe(scroller);mutation.observe(element,{childList:true,subtree:true,characterData:true});
+    const stopWindow=observeReplyWindow(check);
+    scroller.addEventListener('scroll',check);window.addEventListener('resize',check);window.addEventListener('scroll',check,true);check();
+    return()=>{observation.stop();stopWindow();cancelAnimationFrame(frame);intersection.disconnect();resize.disconnect();mutation.disconnect();scroller.removeEventListener('scroll',check);window.removeEventListener('resize',check);window.removeEventListener('scroll',check,true);};
+  },[chatId,streamId,identity,archiveId,client,visible,recordTiming,paragraph,exact]);
+  return <div ref={content} data-reply-text={identity}>{children??<MarkdownMessage text={text}/>}</div>;
 }

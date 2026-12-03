@@ -8,45 +8,45 @@ Yixu is a desktop AI companion for long books. Read at your own pace, talk in th
 
 ## Download and start
 
-Download the **Windows x64 portable ZIP** from [Releases](https://github.com/Areebol9/yixu-reading-companion/releases). Extract the entire folder and double-click **Start Yixu Reading Companion.cmd**. Windows 10 or 11 x64 is required. Electron, Node.js, and production dependencies are included; no development tools are needed.
+Download the **Windows x64 portable ZIP** from the [v0.2.3 release page](https://github.com/Areebol9/yixu-reading-companion/releases/tag/v0.2.3). Extract the entire ZIP to a writable folder and double-click **Start Yixu Reading Companion.cmd**. The package includes Electron, Node.js, and the runtime dependencies for Windows 10 and 11 x64. The release page also provides the ZIP's SHA-256 checksum.
 
-The app starts with an empty library. It includes no books, personal conversations, API keys, or reading archives.
+To upgrade an existing desktop copy, choose **Save and Quit**, extract the new ZIP to a fresh program folder, and start it from there. Keep your existing reading storage folder in place. The new copy uses the remembered location. If you need to find it or select it again, see [Data and privacy](#data-and-privacy).
 
-1. In **Settings**, choose **English** or **简体中文**. The choice is saved. A fresh English archive uses **Yu Xiaoyu**, faithfully translated from the Chinese persona and examples. Changing language in an existing archive preserves its chosen companion.
-2. Import a TXT file you have permission to use, then select your reading position.
-3. Configure a background model in **Model settings**. On the companion page, independently bind a model to your companion. Enter your service URL, model identifier, and API key. Use an OpenAI-compatible service with streaming and tool calls. Provider charges apply; the app does not supply inference credits.
-4. Start reading together, send a sidebar message, or leave a paragraph comment and invite a reply. The reply remains attached to your comment when you move elsewhere.
-5. Pause when needed. Already-sent requests are received and saved. Reopening keeps your records and does not automatically resume paid model work.
+## Read with a companion
 
-The book stays in the main reading area. Paragraph comment counts sit after the text. Chat history loads older messages as you scroll up. The companion's name and avatar identify its contributions.
+1. The packaged bookshelf is empty. Choose **Add book** and select a TXT file you have permission to use. Open a chapter and find your reading position.
+2. In **Settings → Book processing model**, choose a service or open **Advanced service settings** to enter the URL, model identifier, and your own API key. Use an OpenAI-compatible service that supports streaming and tool calls. Then use **Settings → Chat model** to choose the companion's service separately. Your provider bills you for usage.
+3. Choose **Start reading together**. Chat in the sidebar or leave a comment on a paragraph and invite a reply. The reply stays with the original comment.
+4. Use **Quiet mode** to pause unprompted messages while the companion continues reading with you. You can still ask questions. The app remembers this choice for the current archive.
+
+In **Settings → Theme**, pick Coastal lighthouse, Morning grove, Mountain lake, or Moonlit window. Use **Show sidebar artwork** to turn the illustrations on or off.
+
+In **Settings → Companion profile**, choose **Meet a new companion** to get started with a preset. The Chinese presets are 池夏 (Chi Xia), 喻小鱼 (Yu Xiaoyu), 宋清越 (Song Qingyue), 苏晏 (Su Yan), 沈恪 (Shen Ke), and 梁宵 (Liang Xiao). An English Yu Xiaoyu is also available. You can customize your companion's name and preferences. Where offered, **View personality versions** lets you preview and choose a different version for the same companion.
+
+Use **Settings → Interface language** to choose English or 简体中文. Choosing English in a fresh, untouched archive selects the English Yu Xiaoyu. Changing the language of an established archive keeps its companion.
 
 ## Nebius and NVIDIA models
 
-The same settings support Nebius Token Factory:
-
-- Base URL: `https://api.tokenfactory.nebius.com/v1`
-- Model: choose a NVIDIA model available in your account. HTTP streaming and tool-result continuation have been checked with `nvidia/Nemotron-3_5-Lightning`.
-- API key: supply your own Token Factory key. Do not include it in a public repository or distributable.
-
-This check covers transport and tool continuation, not complete reading-session quality or speed for every model. Set supported context and output limits using [Token Factory documentation](https://docs.tokenfactory.nebius.com/) and the current model catalog.
+For Nebius Token Factory, use `https://api.tokenfactory.nebius.com/v1` and your own API key. Choose a model available to your account that supports streaming and tool calls, and use its supported context and output limits. See the [Token Factory documentation](https://docs.tokenfactory.nebius.com/).
 
 ## Data and privacy
 
-Books, conversations, reading permissions, saved responses, and usage records are stored locally. Material needed for an authorized request is sent to the selected provider. The app does not post comments on external reading platforms.
+Books, conversations, reading permissions, saved responses, and usage records are stored locally. A model request sends the material it needs to the provider you configured. Paragraph comments stay in the app.
 
-The default data root is `%LOCALAPPDATA%\YixuReading\Desktop`; the app remembers its selected location. **File → Open data folder** shows the actual folder. Set `YIXU_DATA_DIR` before startup to select a separate data root. Keep your data folder when replacing program files.
+The default storage folder is `%LOCALAPPDATA%\YixuReading\Desktop`. To use a different folder, select **Choose reading storage location** on the welcome screen or **Reading storage location** under the bookshelf. Choose an empty folder to start a new library, or select an existing Yixu library at its original location to continue. Switching folders keeps each library where it was. **File → Open Local Library Folder** shows your current library folder.
 
-**Book details** shows the original TXT location. **Open book project** opens an existing project folder and saves directly in that folder. Selecting another project leaves the previous folder in place. **Return to local library** opens your original local reading records.
+- **Open book folder** opens a Yixu book folder in place and saves changes to that folder. Use **Return to local library** to go back to your bookshelf.
+- **Book details → Save a book copy** creates a folder you can open on another client, with the book text, saved position, saved understanding, and conversations. API keys, service settings, usage records, execution logs, private companion state, and unfinished requests stay with the original client. Share the copy only with people who can receive the text and conversations.
+- To move a full reading archive, choose **Reading records → Export full backup**. On the other client, use **Add book** to open the backup JSON. It restores into a separate archive and keeps existing archives.
 
-**Save project copy** creates a folder named after the selected book at the location you choose. It includes the book text, saved reading position, understanding, personas, and actual conversations. The copy can be opened by another client. API keys, service configuration, billing records, native execution logs, and unfinished requests remain with the original client. The copy includes conversations; choose its recipients accordingly. The original TXT stays in place. Use **Update text** to import additions.
+**Book details** shows the original TXT location. To add later chapters, choose **Update text** and select the complete TXT with the additional chapters. The earlier text and chapter order must match.
 
 ## Window and background operation
 
-- Launching again opens the existing instance.
-- The notification-area icon opens the main window and offers **Save and quit**.
-- Minimizing stops new manual reading observations; accepted background work continues.
-- Closing during active work offers background processing or waiting for current replies to be saved.
-- Agent/headless mode uses the same archive. It can open the same window later without taking mouse or keyboard focus during background work.
+- Launching again opens the existing instance. The notification-area icon lets you reopen the window or choose **Save and Quit**.
+- Minimizing stops tracking what is visible on screen. Background work already accepted can continue.
+- When closing during active work, choose **Continue in Background** to finish and quit, or **Save and Quit** to stop starting new work and wait for pending replies to be saved.
+- To resume paid reading work after reopening, choose **Resume reading together**.
 
 ## Build and package
 
@@ -60,11 +60,11 @@ npm run desktop
 pwsh -File scripts/package-client.ps1
 ```
 
-The complete ZIP and SHA-256 checksum are written to `artifacts/`. The packager uses locked dependencies and the official Node.js distribution. It includes the sources listed in `client-core-manifest.json`, the desktop shell, compiled interface, licenses, and production dependencies. Development records and user data are excluded.
+The package script requires PowerShell 7 and writes the complete ZIP and SHA-256 checksum to `artifacts/`. It uses locked dependencies and the official Node.js distribution. The ZIP includes the sources listed in `client-core-manifest.json`, the desktop shell, compiled interface, licenses, and production dependencies.
 
 ## Agent interface
 
-**Agent.cmd** returns JSON and controls the same authenticated local service as the window:
+**Agent.cmd** controls the same local archive as the window and returns JSON.
 
 ```powershell
 .\Agent.cmd start --headless
@@ -78,17 +78,15 @@ The complete ZIP and SHA-256 checksum are written to `artifacts/`. The packager 
 .\Agent.cmd quit
 ```
 
-From source, use `node desktop/agent.cjs <command>`. `status` is lightweight; `snapshot` explicitly fetches the larger interface snapshot. Accepted/running commands return identifiers for checking the same operation:
+From source, use `node desktop/agent.cjs <command>`. Use `Agent.cmd help` to see all available commands. Set `YIXU_DATA_DIR` before launch if you need an isolated library. Use the identifiers returned by a pending command to check that operation.
 
 ```powershell
 .\Agent.cmd operation "<commandId>" --archive-id "<archiveId>" --epoch "<epoch>"
 ```
 
-Use `extend-source <file> --book-id <id>` to append a matching later edition while preserving existing text and anchors. Developer automatic reading uses `auto-read --json '<settings>'`; `AutoReadingSettings` in `src/workbench/contract.ts` defines the explicit range, speed, and cumulative token limit. It can incur model usage. Hidden execution does not establish that a human saw a reply on screen.
-
 ## Current limitations
 
-This is a development release. Long conversation context and large background outputs can cause noticeable delays. Work at the final reading position may remain queued after a pause and continue when resumed. Background completion and a natural, timely companion experience remain separate goals. Different companions can be configured, but simultaneous multi-companion reading is not implemented.
+This release imports TXT books and uses one companion at a time. Long chats and large background jobs can take longer to process. Reading work queued before a pause can continue when you resume.
 
 ## Contributing and license
 

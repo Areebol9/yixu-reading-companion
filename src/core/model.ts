@@ -1,5 +1,7 @@
+import {partnerStateFields} from './partner-moment-state.ts';
 import {parseDocumentOrganization} from './document-organization.ts';
-import type {ModelStreamObserver} from './provider-stream.ts';
+import {matchingResponsesReplay} from './openai-responses.ts';
+import type {ModelStreamObserver,ModelTransportObserver} from './provider-stream.ts';
 import {compileProviderTools} from './provider-schema.ts';
 import type {ProviderReceipt,ProviderTermination,ProviderSchemaReceipt} from './provider-capabilities.ts';
 import {isProviderTermination,validateProviderCapabilities,verifyProviderTermination} from './provider-capabilities.ts';
@@ -27,7 +29,7 @@ import {modelRequestParameters} from './model-parameters.ts';
 
 export function conservativeTokens(messages: ModelMessage[]): number {
   // Local conservative reservation units, not provider-measured context tokens.
-  return messages.reduce((n, m) => n + new TextEncoder().encode(m.content + (m.reasoning_content ?? '') + (m.tool_calls ? JSON.stringify(m.tool_calls) : '') + (m.tool_call_id ?? '')).length + 32, 128);
+  return messages.reduce((n, m) => n + new TextEncoder().encode(m.providerReplay?JSON.stringify(m.providerReplay.output):m.content + (m.reasoning_content ?? '') + (m.tool_calls ? JSON.stringify(m.tool_calls) : '') + (m.tool_call_id ?? '')).length + 32, 128);
 }
 export function conservativeRequestTokens(messages: ModelMessage[], tools: ModelTool[] = []): number {
   return conservativeTokens(tools.length ? [...messages, { role: 'system', content: JSON.stringify({ tools: tools.map(tool=>({type:'function',function:tool})) }) }] : messages);
@@ -59,7 +61,7 @@ export function reserveUsage(state: State, service: Service, messages: ModelMess
   const item: Usage = { id: id(), time: Date.now(), serviceId: service.id, purpose, input, output, estimated: true, cost, status: 'reserved', pricing, costBudgetId: state.settings.costBudgetId };
   state.usage.push(item); return item;
 }
-export function parseReadingReply(raw: string, stateWriteVersion?:StateWriteVersion, readingStrategy?:ReadingStrategy, options:{partnerMaintenance?:boolean}={}): ReadingReply {
+export function parseReadingReply(raw: string, stateWriteVersion?:StateWriteVersion, readingStrategy?:ReadingStrategy, options:{partnerMaintenance?:boolean;partnerState?:boolean}={}): ReadingReply {
   const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   let obj: unknown;
   try { obj = JSON.parse(trimmed); } catch { throw new Error('模型没有返回完整可用的理解结果，本次未写入记忆'); }
@@ -140,13 +142,12 @@ export function parseReadingReply(raw: string, stateWriteVersion?:StateWriteVers
     return { ...parseWorldNote(t),...parseSemanticNote(t,t.kind),kind: t.kind, text, ...(scope?{scope}:{}), ...revision,...(organization?{organization}:{}),...(knowledgeDistribution?{knowledgeDistribution}:{}),...(t.documentOperation!==undefined?{documentOperation:t.documentOperation}:{}),...(t.replacementIds?{replacementIds:[...t.replacementIds]}:{}),...(t.mergePreviousIds!==undefined?{mergePreviousIds:[...t.mergePreviousIds]}:{}), ...(t.documentTitle!==undefined?{documentTitle:t.documentTitle}:{}),...(t.navigationCues!==undefined?{navigationCues:[...new Set(t.navigationCues as string[])]}:{}), basis: document?parseStructuralBasis(t.basis):parseBasis(t.basis), ...(t.updates ? { updates: t.updates, updateReason: t.updateReason.trim() } : {}), ...(t.answersPartOf ? { answersPartOf: t.answersPartOf } : {}), ...(quote.length >= 8 && quote.length <= 200 ? { quote } : {}), ...(quoteSource ? { quoteSource } : {}), ...(sourceIds!==undefined ? { sourceIds } : {}), ...(narrative ? { narrative } : {}) };
   });
   assertCompanionProposals(workspace,thoughts);
-  if (v.reply.length > 20000) throw new Error('模型回应过长');
   if(v.readingBrief!==undefined&&(typeof v.readingBrief!=='string'||v.readingBrief.length>READING_BRIEF_LIMIT))throw new Error('阅读简报须为不超过1000字符的文字');
   const reinforce = Array.isArray(v.reinforce) ? [...new Set(v.reinforce.slice(0, 32).filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 128))] : [];
   const writeVersion=stateWriteVersion??(Array.isArray(v.stateUpdates)&&v.stateUpdates.some(u=>u&&typeof u==='object'&&'operations' in u)?2:1);
-  return { ...(partnerMaintenance?{partnerMaintenance}:{}),...(partnerMaintenanceIssue?{partnerMaintenanceIssue}:{}),views:parseViewProposals(v.views),...(paragraphComments?{paragraphComments}:{}),...(reaction?{reaction}:{}),...(workspace ? {workspace} : {}),entityRoots:parseEntityRoots(v.entityRoots),reply: v.reply, thoughts, wantsLong: v.wantsLong, readingBrief: typeof v.readingBrief==='string'?v.readingBrief.trim():undefined, stageNarrative:parseStageNarrative(v.stageNarrative),stateUpdates:parseStateUpdates(v.stateUpdates,writeVersion),arcUpdates:parseArcUpdates(v.arcUpdates), search, lookup, ...(lookupHistory?{lookupHistory}:{}), recall, history, read, readPage, title: typeof v.title === 'string' ? v.title.trim().slice(0, 40) : undefined, replyBasis: parseBasis(v.replyBasis), reinforce };
+  return { ...partnerStateFields(v.partnerState,options.partnerState===true&&!options.partnerMaintenance),...(partnerMaintenance?{partnerMaintenance}:{}),...(partnerMaintenanceIssue?{partnerMaintenanceIssue}:{}),views:parseViewProposals(v.views),...(paragraphComments?{paragraphComments}:{}),...(reaction?{reaction}:{}),...(workspace ? {workspace} : {}),entityRoots:parseEntityRoots(v.entityRoots),reply: v.reply, thoughts, wantsLong: v.wantsLong, readingBrief: typeof v.readingBrief==='string'?v.readingBrief.trim():undefined, stageNarrative:parseStageNarrative(v.stageNarrative),stateUpdates:parseStateUpdates(v.stateUpdates,writeVersion),arcUpdates:parseArcUpdates(v.arcUpdates), search, lookup, ...(lookupHistory?{lookupHistory}:{}), recall, history, read, readPage, title: typeof v.title === 'string' ? v.title.trim().slice(0, 40) : undefined, replyBasis: parseBasis(v.replyBasis), reinforce };
 }
-export type Invoke = (request: { serviceId: string; baseUrl: string; secretRef: string; requestId?: string; dispatchRole?:'ordinary'|'explicit-response';businessPayload?:{messages:ModelMessage[];tools:ModelTool[]};body: Record<string, unknown> }, signal: AbortSignal, onStream?:ModelStreamObserver) => Promise<{ status: number; body: Record<string, any>;rawBody?:string;rawBodyHash?:string;termination?:ProviderTermination;headers?:Record<string,string> }>;
+export type Invoke = (request: { serviceId: string; baseUrl: string; secretRef: string; requestId?: string; dispatchRole?:'ordinary'|'explicit-response';bulkPreparation?:{jobId:string;concurrency:number};businessPayload?:{messages:ModelMessage[];tools:ModelTool[]};body: Record<string, unknown> }, signal: AbortSignal, onStream?:ModelStreamObserver,onActivity?:ModelTransportObserver) => Promise<{ status: number; body: Record<string, any>;rawBody?:string;rawBodyHash?:string;termination?:ProviderTermination;headers?:Record<string,string> }>;
 function checkModelStatus(response: Awaited<ReturnType<Invoke>>, requestId?: string, receipt?:ProviderReceipt): void {
   if (response.status >= 200 && response.status < 300) return;
   const usage = response.body?.usage;
@@ -166,7 +167,7 @@ function assertProviderHistory(service:Service,messages:ModelMessage[],tools:Mod
     if(message.role==='tool'){if(!message.tool_call_id||!pending.delete(message.tool_call_id))throw Error('工具结果未与真实调用配对，未派发');continue;}
     if(pending.size)throw Error('工具结果尚未收齐，未派发');
     if(message.role==='assistant'){
-      if(tools.length&&service.providerCapabilities.reasoningContinuation==='required'&&typeof message.reasoning_content!=='string')throw Error('原助手消息缺少提供方必需的思考续传字段，未派发');
+      if(tools.length&&service.providerCapabilities.reasoningContinuation==='required'&&(service.api==='responses'?!!message.tool_calls?.length&&!matchingResponsesReplay(message.providerReplay,message):typeof message.reasoning_content!=='string'))throw Error('原助手消息缺少提供方必需的思考续传字段，未派发');
       for(const call of message.tool_calls??[]){if(pending.has(call.id))throw Error('工具调用标识重复，未派发');pending.add(call.id);}
     }
   }
@@ -198,17 +199,19 @@ export function parseNativeToolResponse(service:Service,messages:ModelMessage[],
     if (message.reasoning_content !== undefined && message.reasoning_content !== null && typeof message.reasoning_content !== 'string') refuse('模型思考续传格式无效');
     if (choice.finish_reason === 'stop' && !parsed.length && !accounted.content.trim() && hasInput && hasOutput && Number.isInteger(response.status) && response.status >= 200 && response.status < 300) throw new ModelOutputError('模型已结算但没有返回阅读正文', accounted, 'missing-reading-body');
     if (choice.finish_reason === 'tool_calls' && !parsed.length || choice.finish_reason === 'stop' && parsed.length || !parsed.length && !accounted.content.trim()) refuse('模型未完成回应或工具请求');
-    return { ...accounted, reasoning: message.reasoning_content ?? '', toolCalls: parsed, finish: choice.finish_reason };
+    const providerReplay=matchingResponsesReplay(message.providerReplay,{content:accounted.content,tool_calls:parsed,reasoning_content:message.reasoning_content});
+    return { ...accounted, reasoning: message.reasoning_content ?? '', toolCalls: parsed, finish: choice.finish_reason,...(providerReplay?{providerReplay}:{}) };
 }
 export class ChatModel implements ModelPort {
   tokenBudgetAuthority?:'provider-ledger';
   invoke: Invoke;
   readonly readQueryReceipt?: ModelPort['readQueryReceipt'];
   readonly closeReadingAttempt?: (input:CloseReadingAttemptInput)=>Promise<CloseReadingAttemptResult>;
-  constructor(invoke: Invoke,readQueryReceipt?: ModelPort['readQueryReceipt'],closeReadingAttempt?: (input:CloseReadingAttemptInput)=>Promise<CloseReadingAttemptResult>) { this.invoke = invoke;this.readQueryReceipt=readQueryReceipt;this.closeReadingAttempt=closeReadingAttempt; }
-  private async request(request: Parameters<Invoke>[0], signal: AbortSignal, onStream?:ModelStreamObserver): ReturnType<Invoke> {
+  readonly readRequestStatuses?:ModelPort['readRequestStatuses'];
+  constructor(invoke: Invoke,readQueryReceipt?: ModelPort['readQueryReceipt'],closeReadingAttempt?: (input:CloseReadingAttemptInput)=>Promise<CloseReadingAttemptResult>,readRequestStatuses?:ModelPort['readRequestStatuses']) { this.invoke = invoke;this.readQueryReceipt=readQueryReceipt;this.closeReadingAttempt=closeReadingAttempt;this.readRequestStatuses=readRequestStatuses; }
+  private async request(request: Parameters<Invoke>[0], signal: AbortSignal, onStream?:ModelStreamObserver,onActivity?:ModelTransportObserver): ReturnType<Invoke> {
     if (signal.aborted) throw new ModelRequestError('模型请求尚未发出，任务已停止', 'not-dispatched', { usageId: request.requestId });
-    try { return await this.invoke(request, signal, onStream); }
+    try { return await this.invoke(request, signal, onStream,onActivity); }
     catch (error) {
       if (error instanceof ModelRequestError || error instanceof ModelOutputError || error instanceof ModelReceiptSaveError) throw error;
       throw new ModelRequestError('模型请求的结果或结算尚未确定，已停止自动重问；原问题、材料和用量记录已保留', 'unknown', { usageId: request.requestId });
@@ -218,21 +221,21 @@ export class ChatModel implements ModelPort {
     const start = performance.now();
     let compiled:Awaited<ReturnType<typeof compileProviderTools>>;
     try{compiled=await compileProviderTools(service,tools);assertProviderHistory(service,messages,tools);}catch(error){throw new ModelRequestError((error as Error).message,'not-dispatched',{usageId:request?.requestId});}
-    const response = await this.request({ businessPayload:{messages,tools},serviceId: service.id, baseUrl: service.baseUrl, secretRef: service.secretRef, requestId: request?.requestId,dispatchRole:request?.dispatchRole, body: {
+    const response = await this.request({ businessPayload:{messages,tools},serviceId: service.id, baseUrl: service.baseUrl, secretRef: service.secretRef, requestId: request?.requestId,dispatchRole:request?.dispatchRole,bulkPreparation:request?.bulkPreparation,body: {
       model: service.model, messages, stream: true, stream_options:{include_usage:true}, max_tokens: service.maxOutput,
       ...(tools.length ? { tools: compiled.tools } : {}),
       ...modelRequestParameters(service),
-    } }, signal, request?.onStream);
+    } }, signal, request?.onStream,request?.onActivity);
     if(response.termination&&!await verifyProviderTermination(response.termination,createProviderReceipt(service,response),service,request?.requestId??''))delete response.termination;
     return parseNativeToolResponse(service,messages,tools,response,performance.now()-start,request?.requestId,compiled.schema);
   }
   async complete(service: Service, messages: ModelMessage[], signal: AbortSignal, request?: import('./types.ts').ModelRequestIdentity): Promise<ModelReply> {
     const start = performance.now();
-    const response = await this.request({ serviceId: service.id, baseUrl: service.baseUrl, secretRef: service.secretRef, requestId: request?.requestId,dispatchRole:request?.dispatchRole, body: {
+    const response = await this.request({ businessPayload:{messages,tools:[]},serviceId: service.id, baseUrl: service.baseUrl, secretRef: service.secretRef, requestId: request?.requestId,dispatchRole:request?.dispatchRole,bulkPreparation:request?.bulkPreparation,body: {
       model: service.model, messages, stream: false, max_tokens: service.maxOutput,
       ...modelRequestParameters(service),
       response_format: { type: 'json_object' }
-    } }, signal);
+    } }, signal,undefined,request?.onActivity);
     checkModelStatus(response, request?.requestId);
     const choice = response.body.choices?.[0];
     const content = choice?.message?.content;
@@ -240,7 +243,8 @@ export class ChatModel implements ModelPort {
     const hasInput = Number.isSafeInteger(usage?.prompt_tokens) && usage.prompt_tokens >= 0;
     const hasOutput = Number.isSafeInteger(usage?.completion_tokens) && usage.completion_tokens >= 0;
     // Missing usage may include hidden thinking tokens; visible text length is not a safe charge estimate.
-    const result = { content: typeof content === 'string' ? content : '', input: hasInput ? usage.prompt_tokens : conservativeTokens(messages), output: hasOutput ? usage.completion_tokens : service.maxOutput, estimated: !hasInput || !hasOutput, elapsedMs: performance.now() - start,providerReceipt:createProviderReceipt(service,response) };
+    const providerReplay=matchingResponsesReplay(choice?.message?.providerReplay,{content:typeof content==='string'?content:'',tool_calls:choice?.message?.tool_calls});
+    const result = { content: typeof content === 'string' ? content : '', input: hasInput ? usage.prompt_tokens : conservativeTokens(messages), output: hasOutput ? usage.completion_tokens : service.maxOutput, estimated: !hasInput || !hasOutput, elapsedMs: performance.now() - start,providerReceipt:createProviderReceipt(service,response),...(providerReplay?{providerReplay}:{}) };
     if (choice?.finish_reason === 'length') throw new ModelOutputError('模型输出达到长度上限，未保存不完整结果', result);
     if (choice?.finish_reason !== 'stop') throw new ModelOutputError('模型回应尚未完整结束，未保存不完整结果', result);
     if (!result.content.trim()) throw new ModelOutputError('模型没有返回正文，可能需要增加输出额度', result);

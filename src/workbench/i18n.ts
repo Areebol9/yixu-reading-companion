@@ -34,4 +34,8 @@ export function t(source:string,...values:unknown[]):string {
 }
 /** For application-generated status text, never source text or conversation bodies. */
 export function systemText(source:string,fallback:string){const value=t(source);return language==='en'&&/[\p{Script=Han}]/u.test(value)?t(fallback):value;}
+export function modelEffortLabel(value: string) {
+  const labels: Record<string, string> = {none:'无', low:'低', medium:'中', high:'高', xhigh:'很高', max:'最高'};
+  return t(labels[value] ?? value);
+}
 export function formatNumber(value:number,options?:Intl.NumberFormatOptions){return Intl.NumberFormat(locale(),options).format(value);}

@@ -1,5 +1,6 @@
+import {isReplyMode} from './reply-mode.ts';
 import {isWorkspaceVersion,canonicalMaintenanceViewTargets} from './types.ts';
-import {bookTextSlice,mergeRanges,normalize,covers} from './books.ts';
+import {bookTextSlice,chapterContentStart,chapterContentEnd,mergeRanges,normalize,covers,subtractRanges} from './books.ts';
 import {chatAllowsMemory,createChatMemoryChecker,isBackgroundMemory,isCurrentUnderstanding,isEvidenceAllowed,createEvidenceChecker,memoryIsForgotten,memorySources,sceneNearbyReadings} from './context.ts';
 import {memoryReadableByPartner,sameDocumentOwner,viewReadableByPartner} from './book-document-ownership.ts';
 import {chatBelongsToPartner} from './discussion-recall.ts';
@@ -7,12 +8,16 @@ import {knowledgeMaintenanceMatcher} from './knowledge-distribution.ts';
 import {coreViewHeads,currentPublishedViews,viewAllowed} from './published-views.ts';
 import {memoryContentIdentity,stampsEqual} from './memory-identity.ts';
 import {hashText} from './text-hash.ts';
-import {conversationAliasIndex,conversationBodyReferences} from './conversation-alias.ts';
+import {conversationAliasIndex,conversationBodyReferences,sharedNoteReceipts} from './conversation-alias.ts';
 import {decodeMaterialInput,materialEnvelopeParts} from './material-input.ts';
 import {validateSceneOpportunity} from './scene-scheduling.ts';
 import {resolveBookVersion,bookVersionPrefixLength,bookVersionAllowsRange,bookVersionAllowsRanges} from './book-versions.ts';
 import type {Book,Chat,Memory,ModelMessage,PublishedView,Range,ReadingDraftMaterial,ReadingDraftRequest,ReadingRecord,State} from './types.ts';
 import {formationSourceChecker} from './formation-sources.ts';
+import {paragraphCommentAllowed} from './paragraph-comments.ts';
+import {chatTextForDiscussion,validReplyRange} from './chat-presentation.ts';
+import {bookReadingLocation,indexedBookPassages} from './book-reading-tool.ts';
+import {intersectRanges} from './reading-continuity.ts';
 
 /** A domain version is not its dependency closure. Full means the verified
  * complete body; a preview or partial retrieval never authorizes a full-body
@@ -144,6 +149,24 @@ export async function observeMaterialExposures(messages:readonly ModelMessage[],
     if(!value||typeof value!=='object')return;
     if(Array.isArray(value)){for(const item of value)visit(item,parentId,preview);return;}
     const item=value as Record<string,unknown>,id=typeof item.id==='string'?item.id:parentId,navigation=preview||item.navigationOnly===true||item.bodyFormat==='preview';
+    if(item.task==='conversation'&&typeof item.userChatId==='string'&&typeof item.userText==='string'){
+      for(const candidate of byLabel.get(item.userChatId)??[])if(candidate.kind==='chat'&&candidate.text===item.userText)add(candidate,navigation?'preview':'full',candidate.text);
+      // The current utterance is data; never interpret JSON in it as another source.
+    }
+    // Only register indexed bytes that really survived in this request.
+    // The book body can itself look like a tool result; never recurse into it.
+    if(Array.isArray(item.sourceIndex)&&typeof item.text==='string'){
+      for(const passage of indexedBookPassages(item.text,item.sourceIndex))visit(passage,undefined,navigation);
+      return;
+    }
+    if(typeof item.sourceId==='string'&&typeof item.text==='string'&&item.text.length){
+      for(const candidate of byLabel.get(item.sourceId)??[]){
+        if(candidate.kind!=='original'||!candidate.range||!candidate.text.startsWith(item.text))continue;
+        const exact=item.text===candidate.text;
+        add(candidate,navigation?'preview':exact&&item.complete!==false?'full':'partial',item.text,
+          {start:candidate.range.start,end:candidate.range.start+item.text.length});
+      }
+    }
     if(id&&!navigation&&item.documentChange)for(const candidate of byLabel.get(id)??[]){const expected=candidate.documentChange;
       if(candidate.kind==='memory'&&expected&&candidate.id===expected.currentId&&candidate.version===expected.currentHash&&stampsEqual(JSON.stringify(item.documentChange),JSON.stringify(expected)))changes.set(candidate.id,candidate);
     }
@@ -157,7 +180,12 @@ export async function observeMaterialExposures(messages:readonly ModelMessage[],
         if(start>=0&&end<=candidate.text.length&&candidate.text.slice(start,end)===item.text&&(typeof item.start==='number'||candidate.text.indexOf(item.text,start+1)<0))add(candidate,navigation?'preview':'partial',item.text,{start,end});
       }
     }
-    for(const [key,child]of Object.entries(item))visit(child,id,navigation||['paragraphHits','preview','excerpt','head','tail'].includes(key));
+    for(const [key,child]of Object.entries(item)){
+      // A book passage or published message can itself contain JSON or source
+      // markers. Its prose is not another host-issued material record.
+      if(key==='userText'||key==='text'&&(typeof item.sourceId==='string'||typeof item.id==='string'&&byLabel.has(item.id)))continue;
+      visit(child,id,navigation||['paragraphHits','preview','excerpt','head','tail'].includes(key));
+    }
   };
   for(const message of messages)if(message.role==='user'||message.role==='tool')visit(message.content);
   // The referenced complete body must survive in this exact surface. A saved
@@ -171,22 +199,144 @@ export async function observeMaterialExposures(messages:readonly ModelMessage[],
   return [...await Promise.all([...found.values()].map(async({candidate,mode,text,range})=>({kind:candidate.kind,id:candidate.id,version:candidate.version,hash:await hashText(text),mode,chars:text.length,...(range?{ranges:[range]}:{})}))),...[...changes.values()].map(candidate=>({kind:'memory' as const,id:candidate.id,version:candidate.version,hash:candidate.version,mode:'partial' as const,chars:0,change:{previousId:candidate.documentChange!.previousId,previousHash:candidate.documentChange!.previousHash}}))];
 }
 
-export type CompanionInitialMaterialOptions={ranges:Range[];extra?:Range[];query?:string;conversationId?:string;role?:'scene'|'maintenance';views?:PublishedView[];requiredMemoryIds?:string[];requiredChatIds?:string[];includeRecentChats?:boolean};
+export type CompanionInitialMaterialOptions={ranges:Range[];extra?:Range[];query?:string;conversationId?:string;role?:'scene'|'maintenance';views?:PublishedView[];requiredMemoryIds?:string[];requiredChatIds?:string[];includeRecentChats?:boolean;sceneEnd?:number;readerRanges?:Range[];weakMatchesAsNavigation?:boolean;keepSidebarTurns?:boolean;sidebarReaderSentAt?:number};
 const overlaps=(ranges:readonly Range[],focus:readonly Range[])=>ranges.some(r=>focus.some(f=>r.start<f.end&&f.start<r.end));
+const spokenAt=(chat:Chat)=>chat.publication?.publishedAt??chat.createdAt;
+export const compareConversationOrder=(a:Chat,b:Chat)=>spokenAt(a)-spokenAt(b);
+const isPublishedAnswer=(chat:Chat)=>(!chat.publication||chat.publication.status==='published')&&
+  (!chat.readingReaction||chat.readingReaction.status==='delivered')&&(!chat.delivery||chat.delivery==='answered');
+const isSidebarRemark=(chat:Chat)=>chat.publication?.status==='published'||chat.readingReaction?.status==='delivered'||!!chat.formationRanges?.length;
+const formationPosition=(chat:Chat)=>Math.max(0,...(chat.formationRanges?.length?chat.formationRanges:chat.expressionAnchor?[chat.expressionAnchor]:chat.evidence).map(range=>range.end));
+const hasSidebarFormation=(chat:Chat)=>chat.role==='assistant'&&!chat.presentation&&!chat.replyTo&&isSidebarRemark(chat)&&
+  (!!chat.formationRanges?.length||!!chat.expressionAnchor);
+const sidebarFormationPosition=(chat:Chat)=>hasSidebarFormation(chat)?formationPosition(chat):chat.readerPosition?.offset??formationPosition(chat);
+
+function chatWithinReader(book:Book,chat:Chat,end:number,evidenceAllowed:ReturnType<typeof createEvidenceChecker>):boolean{
+  const anchor=chat.anchor??chat.expressionAnchor,position=chat.readerPosition;
+  return (chat.formedThrough??0)<=end&&chat.evidence.every(range=>range.end<=end)&&
+    (chat.formationRanges??[]).every(range=>range.end<=end&&covers(book.known,range))&&
+    (!anchor||anchor.end<=end&&evidenceAllowed([anchor]))&&
+    (!position||(hasSidebarFormation(chat)||position.offset<=end)&&evidenceAllowed([{bookId:book.id,version:position.version,start:position.offset-1,end:position.offset}]));
+}
+
+/** Headers and separators do not interrupt otherwise consecutive body text.
+ * Any other gap must be covered by actual observation or verified whitespace. */
+function bodyContinues(book:Book,start:number,end:number,seen:Range[]=[]):boolean{
+  if(start>=end)return true;
+  const gaps=subtractRanges([{start,end}],seen);
+  if(!gaps.length)return true;
+  const structure=book.chapters.filter(chapter=>overlaps([chapter],gaps)).flatMap(chapter=>[
+    {start:chapter.start,end:chapterContentStart(book,chapter)},
+    {start:chapterContentEnd(book,chapter),end:chapter.end},
+  ]);
+  try{return subtractRanges(gaps,structure).every(gap=>!bookTextSlice(book,gap.start,gap.end).trim());}
+  catch{return false;}
+}
+
+function currentSceneChat(state:State,book:Book,allowed:ReadonlyMap<string,Chat>,chat:Chat):boolean{
+  if(!allowed.has(chat.id))return false;
+  if(!chat.paragraphCommentId)return true;
+  const paragraph=allowed.get(chat.paragraphCommentId);
+  return !!paragraph&&paragraphCommentAllowed(state,book,paragraph);
+}
+
+function recentSceneExchange(state:State,book:Book,conversationId:string,focus:Range[],eligible:Chat[]):{answered?:[Chat,Chat];remarks:Chat[]}{
+  if(!focus.length)return {remarks:[]};
+  const allowed=new Map(eligible.map(chat=>[chat.id,chat]));
+  const observed=book.sceneObserved?.find(item=>item.partnerId===state.partnerId)?.ranges??[];
+  const seen=intersectRanges(mergeRanges([...observed,...focus]),book.known);
+  const continues=(position:number)=>position>0&&focus.some(range=>position<=range.end&&bodyContinues(book,position,range.start,seen));
+  const latestFirst=state.chats.filter(chat=>chat.bookId===book.id&&chat.sessionId===conversationId&&
+    !chat.presentation&&chatBelongsToPartner(state,chat)&&(chat.role==='user'||isPublishedAnswer(chat)&&(chat.replyTo||isSidebarRemark(chat))))
+    .sort(compareConversationOrder).reverse();
+  const questionIndex=latestFirst.findIndex(chat=>chat.role==='user'),question=latestFirst[questionIndex];
+  const after=question?latestFirst.slice(0,questionIndex):latestFirst;
+  const current=(chat:Chat)=>currentSceneChat(state,book,allowed,chat);
+  const answer=question&&after.find(chat=>chat.replyTo===question.id);
+  const answered=question&&answer&&current(question)&&current(answer)&&continues(answer.readerPosition?.offset??question.readerPosition?.offset??formationPosition(question))
+    ? [question,answer] as [Chat,Chat] : undefined;
+  const currentRemark=(chat:Chat)=>current(chat)&&continues(sidebarFormationPosition(chat));
+  const remarks:Chat[]=[];
+  for(const chat of after){
+    if(chat.replyTo)continue;
+    // Delivery can occur on a later page while this scene still judges an
+    // earlier slice. Continue from the remark's actual formation point.
+    if(!currentRemark(chat))break;
+    remarks.push(chat);
+  }
+  // Retain one real preceding remark while the latest answered exchange is
+  // still being carried forward. Only saved reply edges attribute a response.
+  if(answered&&!remarks.length){
+    const before=latestFirst[questionIndex+1],readerAt=question.readerPosition?.offset??formationPosition(question);
+    if(before?.role==='assistant'&&!before.replyTo&&sidebarFormationPosition(before)<=readerAt&&currentRemark(before))remarks.push(before);
+  }
+  return {answered,remarks};
+}
 /** Preserve the saved speaker, reply relationship and publication form. A
  * paragraph record carries no claim that the reader has opened or seen it. */
-export function conversationMaterial(c:Chat){
-  return{id:c.id,bookId:c.bookId,...(c.partnerId?{partnerId:c.partnerId}:{}),sessionId:c.sessionId,role:c.role,text:c.text,createdAt:c.createdAt,
-    ...(c.formationRanges?{formationRanges:c.formationRanges}:{}),...(c.formedThrough!==undefined?{formedThrough:c.formedThrough}:{}),
-    ...(c.replyTo?{replyTo:c.replyTo}:{}),...(c.delivery?{delivery:c.delivery}:{}),
-    ...(c.publication?{publication:{status:c.publication.status,...(c.publication.destination?{destination:c.publication.destination}:{})}}:{}),
-    ...(c.readingReaction?{readingReaction:{status:c.readingReaction.status}}:{}),...(c.presentationReceipt?{presentationReceipt:c.presentationReceipt}:{}),
-    ...(c.expressionAnchor?{expressionAnchor:c.expressionAnchor}:{}),...(c.paragraphCommentId!==undefined?{paragraphCommentId:c.paragraphCommentId}:{}),...(c.sharedChatId!==undefined?{sharedChatId:c.sharedChatId}:{}),
-    ...(c.presentation==='paragraph'?{presentation:c.presentation,...(c.anchor!==undefined?{anchor:c.anchor}:{}),...(c.readerInteraction!==undefined?{readerInteraction:c.readerInteraction}:{})}: {})};
+export function conversationMaterial(c:Chat,ownReply=false){
+  const anchor=c.anchor??c.expressionAnchor;
+  let readerWindow:{confirmedRanges:Range[]}|string|undefined;
+  if(c.role==='assistant'&&(c.presentation==='paragraph'||ownReply&&c.chatDisplay)){
+    const ranges=mergeRanges((c.presentationReceipt?.visibleRanges??[]).filter(range=>validReplyRange(c.text,range)));
+    if(ranges.length)readerWindow={confirmedRanges:ranges};
+    else if(c.presentationReceipt?.seenAt!==undefined)readerWindow='这条原话有显示记录，具体字句未记录。';
+    else if(ownReply)readerWindow='这是你刚发出的原话。尚无窗口显示回执，读者实际看到哪里以对方的话为准。';
+  }
+  return {id:c.id,role:c.role,text:c.text,
+    ...(c.replyTo?{replyTo:c.replyTo}:{}),
+    ...(c.presentation?{presentation:c.presentation}:{}),
+    ...(anchor?{quote:anchor.quote}:{}),
+    ...(readerWindow?{readerWindow}:{}),
+    ...(c.readerInteraction?.liked?{liked:true}:{}),
+    ...(c.paragraphCommentId?{paragraphCommentId:c.paragraphCommentId}:{}),
+    ...(c.sharedChatId?{sharedChatId:c.sharedChatId}:{})};
 }
-export function conversationMaterials(state:State,book:Book,chats:readonly Chat[]){
+export function conversationMaterials(state:State,book:Book,chats:readonly Chat[],sharedOnly=false,ownReplyIds?:ReadonlySet<string>){
+  const linkedReceipts=sharedNoteReceipts(state,book,chats);
+  if(linkedReceipts.size)chats=chats.map(chat=>{
+    const linked=linkedReceipts.get(chat.id);
+    if(!linked)return chat;
+    const own=chat.presentationReceipt;
+    if(!own?.visibleRanges?.length)return {...chat,presentationReceipt:linked};
+    return {...chat,presentationReceipt:{...linked,visibleRanges:mergeRanges([...own.visibleRanges,...(linked.visibleRanges??[])])}};
+  });
+  if(sharedOnly)chats=chats.flatMap(chat=>{
+    if(chat.presentation==='paragraph'||ownReplyIds?.has(chat.id))return [chat];
+    const text=chatTextForDiscussion(chat);
+    return !text?[]:text===chat.text?[chat]:[{...chat,text}];
+  });
   const references=conversationBodyReferences(state,book,chats);
-  return chats.map(chat=>{const material=conversationMaterial(chat),bodyRefId=references.get(chat.id);if(!bodyRefId)return material;const{text,...identity}=material;return{...identity,bodyRefId};});
+  return chats.map(chat=>{
+    const bodyRefId=references.get(chat.id);
+    const material={...conversationMaterial(chat,ownReplyIds?.has(chat.id)),
+      ...(chat.presentation==='paragraph'&&chat.anchor?{beside:bookReadingLocation(book,chat.anchor.end)}:{})};
+    if(!bodyRefId)return material;const{text,...identity}=material;return{...identity,bodyRefId};});
+}
+export type SceneParagraphContinuity={chats:Chat[];chatIds:string[];publishedCommentIds:string[]};
+/** Already-published speech on originals actually supplied to this scene has
+ * its own source obligation, independent of the recent-chat allowance. Keep
+ * the original anchors and real thread relationships; this is no scene-coverage
+ * update and no decision about whether a new comment is worthwhile. */
+export function selectSceneParagraphContinuity(state:State,book:Book,suppliedRanges:readonly Range[],conversationId?:string,sceneEnd=Infinity):SceneParagraphContinuity{
+  const supplied=mergeRanges([...suppliedRanges]),chatAllowed=createChatMemoryChecker(state);
+  const eligible=state.chats.filter(chat=>chat.presentation==='paragraph'&&chat.bookId===book.id&&(!conversationId||chat.sessionId===conversationId)&&chatBelongsToPartner(state,chat)&&
+    (chat.formedThrough??0)<=sceneEnd&&(chat.anchor?.end??0)<=sceneEnd&&chat.evidence.every(range=>range.end<=sceneEnd)&&
+    !chat.outdatedBy&&!chat.replacedBy&&chat.text.trim()&&(chat.role==='user'||chat.delivery!=='pending')&&
+    (!chat.publication||chat.publication.status==='published')&&(!chat.readingReaction||chat.readingReaction.status==='delivered')&&
+    chatAllowed(chat)&&paragraphCommentAllowed(state,book,chat));
+  const comments=eligible.filter(chat=>!!chat.anchor&&covers(supplied,chat.anchor));
+  const selected=new Set(comments.map(chat=>chat.id)),byId=new Map(eligible.map(chat=>[chat.id,chat]));
+  // Follow saved parent/reply edges only. Similar text or a shared coordinate
+  // never invents a conversation relationship between unrelated utterances.
+  const parents=(chat:Chat)=>[...new Set([chat.replyTo,chat.paragraphCommentId].filter((id):id is string=>!!id))];
+  const pending=[...comments];
+  for(let index=0;index<pending.length;index++)for(const id of parents(pending[index])){const parent=byId.get(id);if(parent&&!selected.has(id)){selected.add(id);pending.push(parent);}}
+  const children=new Map<string,Chat[]>();
+  for(const chat of eligible)for(const id of parents(chat)){const list=children.get(id)??[];list.push(chat);children.set(id,list);}
+  for(let index=0;index<pending.length;index++)for(const child of children.get(pending[index].id)??[])if(!selected.has(child.id)){selected.add(child.id);pending.push(child);}
+  const chats=eligible.filter(chat=>selected.has(chat.id)).sort(compareConversationOrder);
+  return{chats,chatIds:chats.map(chat=>chat.id),publishedCommentIds:chats.filter(chat=>chat.role==='assistant').map(chat=>chat.id)};
 }
 /** Local navigation chooses candidates; bodies still pass the ordinary complete
  * document reader before joining the supplier packet or its source set. */
@@ -199,49 +349,179 @@ export function selectCompanionInitialMaterials(state:State,book:Book,options:Co
   // preparation, then discard them before any state or permission can change.
   const evidenceAllowed=createEvidenceChecker(book),chatAllowed=createChatMemoryChecker(state);
   if(originalRanges.length&&!evidenceAllowed(originalRanges.map(r=>({...r,bookId:book.id,version:book.version}))))throw Error('首包现场材料超出实际阅读许可');
-  const nearbyRanges=role==='scene'?sceneNearbyReadings(book,originalRanges):[],query=options.query??'';
-  const text=[query,...originalRanges.map(r=>bookTextSlice(book,r.start,r.end))].join('\n');
+  const sceneEnd=options.sceneEnd??Infinity;
+  const withinScene=(ranges:readonly Range[])=>ranges.every(range=>range.end<=sceneEnd);
+  const readerEnd=options.readerRanges?.at(-1)?.end;
+  const nearbyRanges=role==='scene'?sceneNearbyReadings(book,originalRanges)
+    .flatMap(({start,end})=>start<sceneEnd?[{start,end:Math.min(end,sceneEnd)}]:[]):[],query=options.query??'';
+  const text=role==='scene'&&query?query:[query,...originalRanges.map(r=>bookTextSlice(book,r.start,r.end))].join('\n');
   const normalizedText=normalize(text),literalMatches=new Map<string,boolean>(),matchKnowledge=knowledgeMaintenanceMatcher(text);
   const literalMatch=(cue:string)=>{const known=literalMatches.get(cue);if(known!==undefined)return known;const needle=normalize(cue),matched=needle.length>=2&&normalizedText.includes(needle);literalMatches.set(cue,matched);return matched;};
   const requiredMemories=new Set(options.requiredMemoryIds??[]),requiredChats=new Set(options.requiredChatIds??[]);
-  const eligibleChats=state.chats.filter(c=>c.bookId===book.id&&chatBelongsToPartner(state,c)&&chatAllowed(c)&&!c.excluded&&c.delivery!=='pending'&&(!c.publication||c.publication.status==='published')&&(!c.readingReaction||c.readingReaction.status==='delivered')&&!c.outdatedBy&&!c.replacedBy&&!c.futureGrant&&evidenceAllowed(c.evidence)&&c.text.trim());
-  const chatScore=(c:Chat)=>Number(requiredChats.has(c.id))*100+Number(!!c.anchor&&bookVersionAllowsRange(book,c.anchor.version,c.anchor)&&overlaps([c.anchor],originalRanges))*20+Number(overlaps(c.formationRanges??[],originalRanges))*10;
-  const relatedChats=eligibleChats.filter(c=>chatScore(c)>0).sort((a,b)=>chatScore(b)-chatScore(a)||b.createdAt-a.createdAt);
-  // Continue actual speech, including unprompted reactions and published
-  // comments. A new reading session does not erase the same partner's recent
-  // exchange in this book; neither coordinates nor a completed Q&A pair gate it.
-  const recentChats=role==='scene'&&options.includeRecentChats!==false?[...eligibleChats].sort((a,b)=>Number(b.sessionId===options.conversationId)-Number(a.sessionId===options.conversationId)||b.createdAt-a.createdAt||b.id.localeCompare(a.id)):[];
+  const eligibleChats=state.chats.filter(c=>c.bookId===book.id&&chatBelongsToPartner(state,c)&&chatAllowed(c)&&!c.excluded&&c.delivery!=='pending'&&(!c.publication||c.publication.status==='published')&&(!c.readingReaction||c.readingReaction.status==='delivered')&&!c.outdatedBy&&!c.replacedBy&&!c.futureGrant&&evidenceAllowed(c.evidence)&&c.text.trim()&&
+    (!options.readerRanges||readerEnd!==undefined&&chatWithinReader(book,c,readerEnd,evidenceAllowed)));
+  const chatScore=(c:Chat)=>{
+    if(requiredChats.has(c.id))return 100;
+    if(options.conversationId&&c.sessionId!==options.conversationId||!query&&(c.formedThrough??0)>sceneEnd)return 0;
+    if(options.readerRanges&&c.presentation!=='paragraph')return 0;
+    const anchor=c.anchor??c.expressionAnchor;
+    if(anchor&&bookVersionAllowsRange(book,anchor.version,anchor)&&overlaps([anchor],originalRanges))return 20;
+    return query&&withinScene(c.formationRanges??[])&&overlaps(c.formationRanges??[],originalRanges)?10:0;
+  };
+  const relatedChats=eligibleChats.filter(c=>chatScore(c)>0).sort((a,b)=>chatScore(b)-chatScore(a)||compareConversationOrder(b,a));
+  const recentChats=role==='scene'&&query&&options.includeRecentChats!==false?eligibleChats
+    .filter(c=>c.sessionId===options.conversationId&&c.presentation!=='paragraph')
+    .sort((a,b)=>compareConversationOrder(b,a)):[];
+  const byId=new Map(eligibleChats.map(chat=>[chat.id,chat]));
+  const sidebarParent=(answer:Chat)=>{
+    if(answer.role!=='assistant'||answer.presentation||!answer.replyTo||!isPublishedAnswer(answer))return;
+    const parent=byId.get(answer.replyTo);
+    if(parent?.role==='user'&&!parent.presentation&&parent.sessionId===answer.sessionId&&
+      currentSceneChat(state,book,byId,parent)&&currentSceneChat(state,book,byId,answer))return parent;
+  };
   const aliases=conversationAliasIndex(state,book,eligibleChats.map(c=>c.id));
   const chats:Chat[]=[];let chatChars=0;
-  const addChat=(c:Chat,required=false)=>{if(chats.includes(c))return;const cost=chats.some(selected=>aliases.get(c.id)?.has(selected.id))?0:c.text.length;if(required||chats.length<4&&chatChars+cost<=6000){chats.push(c);chatChars+=cost;}};
+  const addGroup=(group:Chat[],required=false)=>{
+    const added=group.filter(chat=>!chats.includes(chat));
+    const cost=added.reduce((sum,chat,index)=>sum+([...chats,...added.slice(0,index)].some(selected=>aliases.get(chat.id)?.has(selected.id))?0:chat.text.length),0);
+    if(required||chats.length+added.length<=4&&chatChars+cost<=6000){chats.push(...added);chatChars+=cost;}
+  };
+  const addChat=(chat:Chat,required=false)=>addGroup([chat],required);
   // Explicit source obligations retain first claim on the existing allowance.
-  for(const c of relatedChats.filter(c=>requiredChats.has(c.id))){addChat(c,true);const parent=eligibleChats.find(p=>p.id===c.replyTo);if(parent)addChat(parent,true);}
-  for(const c of recentChats){addChat(c);if(chats.includes(c)){const parent=eligibleChats.find(p=>p.id===c.replyTo);if(parent)addChat(parent);}}
-  for(const c of relatedChats){addChat(c,requiredChats.has(c.id));const parent=eligibleChats.find(p=>p.id===c.replyTo);if(parent)addChat(parent,requiredChats.has(c.id));}
-  chats.sort((a,b)=>a.createdAt-b.createdAt||a.id.localeCompare(b.id));const chatIds=new Set(chats.map(c=>c.id));
+  for(const c of relatedChats.filter(c=>requiredChats.has(c.id))){addChat(c,true);const parent=c.replyTo&&byId.get(c.replyTo);if(parent)addChat(parent,true);}
+  let previousReaderExchangeAnswered=false;
+  const ownSceneChatIds=new Set<string>();
+  if(options.readerRanges&&options.conversationId&&options.includeRecentChats!==false){
+    const previous=recentSceneExchange(state,book,options.conversationId,options.readerRanges,eligibleChats);
+    if(previous.answered){
+      addGroup(previous.answered,true);
+      ownSceneChatIds.add(previous.answered[1].id);
+      previousReaderExchangeAnswered=true;
+    }
+    const [latestRemark,...earlierRemarks]=previous.remarks;
+    if(latestRemark){
+      addChat(latestRemark,true);
+      ownSceneChatIds.add(latestRemark.id);
+    }
+    for(const remark of earlierRemarks)addChat(remark);
+  }
+  const latestOwn=recentChats.find(chat=>chat.role==='assistant');
+  let sidebarExchangeIds:string[]|undefined;
+  if(options.keepSidebarTurns){
+    // Last published, last actually displayed and last answered can differ.
+    // Keep their independent identities before optional older conversation.
+    const spoken=recentChats.filter(chat=>chat.role==='assistant'&&isPublishedAnswer(chat)&&
+      (chat.replyTo?!!sidebarParent(chat):currentSceneChat(state,book,byId,chat)));
+    const exchange=spoken.find(chat=>chat.replyTo);
+    const parent=exchange&&sidebarParent(exchange);
+    if(exchange&&parent){
+      addGroup([parent,exchange],true);
+      sidebarExchangeIds=[parent.id,exchange.id];
+      ownSceneChatIds.add(exchange.id);
+    }
+    let lastDisplayed:Chat|undefined,shownAt=-Infinity;
+    for(const chat of spoken){
+      const at=chat.presentationReceipt?.seenAt;
+      if(at===undefined||at<=shownAt||at>(options.sidebarReaderSentAt??Infinity)||!chat.presentationReceipt?.visibleRanges?.length||!chatTextForDiscussion(chat))continue;
+      lastDisplayed=chat;shownAt=at;
+    }
+    for(const chat of [spoken[0],lastDisplayed]){
+      if(!chat||ownSceneChatIds.has(chat.id))continue;
+      const parent=sidebarParent(chat);
+      addGroup(parent?[parent,chat]:[chat],true);
+      ownSceneChatIds.add(chat.id);
+    }
+    for(const chat of [...recentChats,...relatedChats]){
+      if(chat.role==='assistant'&&!chat.presentation&&chat.replyTo){
+        const parent=sidebarParent(chat);
+        if(parent)addGroup([parent,chat],requiredChats.has(chat.id));
+      }else addChat(chat,requiredChats.has(chat.id));
+    }
+  }else for(const c of recentChats){
+    const currentAnswer=c===latestOwn;
+    addChat(c,currentAnswer);
+    if(chats.includes(c)){const parent=c.replyTo&&byId.get(c.replyTo);if(parent)addChat(parent,currentAnswer);}
+  }
+  if(!options.keepSidebarTurns)for(const c of relatedChats){addChat(c,requiredChats.has(c.id));const parent=c.replyTo&&byId.get(c.replyTo);if(parent)addChat(parent,requiredChats.has(c.id));}
+  chats.sort(compareConversationOrder);const chatIds=new Set(chats.map(c=>c.id));
   const permitted=currentPublishedViews(state,book),requested=options.views?new Set(options.views.map(v=>v.id)):undefined;
-  const pool=permitted.filter(v=>!requested||requested.has(v.id));
-  const viewScore=(v:PublishedView)=>Number(overlaps(v.ranges,originalRanges))*12+Number(v.chatIds.some(id=>chatIds.has(id)))*16+Number(!!v.adoptedMemorySources?.some(s=>requiredMemories.has(s.id)))*20+Number(literalMatch(v.key))*8;
+  const pool=permitted.filter(v=>(!requested||requested.has(v.id))&&withinScene(v.evidence)&&withinScene(v.ranges));
+  const linkedChats=query&&role==='scene'?requiredChats:chatIds;
+  const viewScore=(v:PublishedView)=>Number(overlaps(v.ranges,originalRanges))*12+Number(v.chatIds.some(id=>linkedChats.has(id)))*16+Number(!!v.adoptedMemorySources?.some(s=>requiredMemories.has(s.id)))*20+Number(literalMatch(v.key))*8;
   const ranked=pool.filter(v=>viewScore(v)>0).sort((a,b)=>viewScore(b)-viewScore(a)||b.createdAt-a.createdAt);
-  const coreIds=new Set(coreViewHeads(state,book).map(view=>view.id)),views:PublishedView[]=pool.filter(view=>coreIds.has(view.id));
+  const coreIds=new Set(coreViewHeads(state,book).map(view=>view.id)),views:PublishedView[]=role==='scene'&&query?[]:pool.filter(view=>coreIds.has(view.id));
   for(const view of ranked)if(!views.includes(view)&&views.length<(role==='scene'?3:8))views.push(view);
   const versions=new Map(state.memories.map(m=>[m.id,m]));
   const sourceAllowed=materialMemorySourceChecker(state,book);
   const candidates=state.memories.filter(m=>m.bookId===book.id&&memoryReadableByPartner(state,m)&&(isCurrentUnderstanding(m,versions.get(m.replacedBy??''),book)||requiredMemories.has(m.id)&&sourceAllowed(m.id))&&isBackgroundMemory(m)===false&&!['context','stage','state','arc'].includes(m.kind)&&evidenceAllowed(m.evidence)&&!memoryIsForgotten(state,m));
   const subjectScores=new Map<Memory,number>(),memoryScores=new Map<Memory,number>(),knowledgeMatches=new Map<Memory,boolean>();
-  const knowledgeMatch=(m:Memory)=>{let matched=knowledgeMatches.get(m);if(matched===undefined){matched=!!matchKnowledge(m.knowledgeDistribution);knowledgeMatches.set(m,matched);}return matched;};
-  const subjectScore=(m:Memory)=>{let score=subjectScores.get(m);if(score===undefined){score=(m.navigationCues??[]).filter(literalMatch).length+(m.organization?.topics??[]).filter(literalMatch).length+Number(!!m.documentTitle&&literalMatch(m.documentTitle))+Number(knowledgeMatch(m))+(m.organization?.subject?[m.organization.subject.title,...(m.organization.subject.aliases??[])].filter(literalMatch).length:0);subjectScores.set(m,score);}return score;};
-  const memoryScore=(m:Memory)=>{let score=memoryScores.get(m);if(score===undefined){score=Number(requiredMemories.has(m.id))*100+Number(overlaps(memorySources(m),originalRanges))*24+Number(m.chatIds.some(id=>chatIds.has(id)))*20+Number(knowledgeMatch(m))*12+subjectScore(m)*8;memoryScores.set(m,score);}return score;};
-  const candidateIds=new Set(candidates.map(m=>m.id)),direct=new Set(candidates.filter(m=>memoryScore(m)>0).map(m=>m.id)),linked=new Set<string>();
+  const knowledgeMatch=(m:Memory)=>{
+    const cached=knowledgeMatches.get(m);
+    if(cached!==undefined)return cached;
+    const hit=matchKnowledge(m.knowledgeDistribution);
+    // The people mentioned in a knowledge document are search metadata.
+    // An automatic foreground read needs the subject matter of that document.
+    const matched=role==='scene'?!!hit?.topics.length:!!hit;
+    knowledgeMatches.set(m,matched);
+    return matched;
+  };
+  const documentTitles=(m:Memory)=>[m.documentTitle,m.organization?.subject?.title].filter((title):title is string=>!!title);
+  const subjectScore=(m:Memory)=>{
+    const cached=subjectScores.get(m);
+    if(cached!==undefined)return cached;
+    const subject=m.organization?.subject;
+    const declared=subject?[subject.title,...(subject.aliases??[])]:[];
+    // Discovery tags can describe incidental people and places. They can help
+    // a search or a maintenance review without loading the whole essay on a page turn.
+    const navigation=role==='maintenance'||query?[...(m.navigationCues??[]),...(m.organization?.topics??[])]:[];
+    const score=[...declared,...navigation].filter(literalMatch).length+
+      Number(!!m.documentTitle&&literalMatch(m.documentTitle))+Number(knowledgeMatch(m));
+    subjectScores.set(m,score);
+    return score;
+  };
+  const bindsOriginal=(m:Memory)=>overlaps(memorySources(m),originalRanges);
+  const bindsConversation=(m:Memory)=>m.chatIds.some(id=>linkedChats.has(id));
+  const memoryScore=(m:Memory)=>{let score=memoryScores.get(m);if(score===undefined){score=Number(requiredMemories.has(m.id))*100+Number(bindsOriginal(m))*24+Number(bindsConversation(m))*20+Number(knowledgeMatch(m))*12+subjectScore(m)*8;memoryScores.set(m,score);}return score;};
+  const timely=candidates.filter(m=>m.kind==='user'||withinScene(m.readingStage??[])&&withinScene(m.evidence));
+  const candidateIds=new Set(timely.map(m=>m.id)),direct=new Set(timely.filter(m=>memoryScore(m)>0).map(m=>m.id)),linked=new Set<string>();
   const head=(id:string)=>{const seen=new Set<string>();let m=versions.get(id);while(m?.replacedBy&&!seen.has(m.id)){seen.add(m.id);const next=versions.get(m.replacedBy);if(!next||!sameDocumentOwner(m,next)||next.revisionKind!=='development')break;m=next;}return m&&candidateIds.has(m.id)?m.id:undefined;};
   // Explicit narrative links are a one-hop convenience, not the conservative
   // provenance closure and never a change to the original link's identity.
   for(const m of candidates)for(const link of m.organization?.related??[]){const target=head(link.id);if(!target)continue;if(direct.has(m.id))linked.add(target);if(direct.has(target))linked.add(m.id);}
   const score=(m:Memory)=>memoryScore(m)+(linked.has(m.id)?6:0),related=candidates.filter(m=>score(m)>0).sort((a,b)=>Number(requiredMemories.has(b.id))-Number(requiredMemories.has(a.id))||subjectScore(b)-subjectScore(a)||Number(linked.has(b.id)&&!!b.organization?.roles.some(r=>['stage','arc','topic'].includes(r)))-Number(linked.has(a.id)&&!!a.organization?.roles.some(r=>['stage','arc','topic'].includes(r)))||score(b)-score(a)||b.createdAt-a.createdAt||a.id.localeCompare(b.id));
   const limit=role==='scene'?2:6,required=candidates.filter(m=>requiredMemories.has(m.id));
-  const preferred=related.filter(m=>!requiredMemories.has(m.id));
-  const memoryIds=[...required,...preferred.slice(0,Math.max(0,limit-required.length))].map(m=>m.id),unavailableMemoryIds=[...requiredMemories].filter(id=>!candidates.some(m=>m.id===id));
-  return{originalRanges,nearbyRanges,views,chats,memoryIds,unavailableMemoryIds,omitted:{views:pool.length-views.length,chats:eligibleChats.length-chats.length,relatedDocuments:related.length-memoryIds.length},notice:'首包按当前获准片段与明确关联选择，未选资料仍可在全部获准资料中搜索、分页发现、成组取完整正文或回查原文；省略不表示资料不存在或理解已完成。首包已有依据时可直接提交有效终态，不必先发现目录再重读。'};
+  const preferred=related.filter(m=>candidateIds.has(m.id)&&!requiredMemories.has(m.id)
+    &&(role!=='maintenance'||subjectScore(m)>0||linked.has(m.id)));
+  const directMaterial=(m:Memory)=>m.kind==='user'||bindsOriginal(m)||bindsConversation(m)||documentTitles(m).some(literalMatch);
+  const slots=Math.max(0,limit-required.length);
+  const preferredBodies=(options.weakMatchesAsNavigation?preferred.filter(directMaterial):preferred).slice(0,slots);
+  // Aliases, topical tags and one-hop links support discovery. An optional
+  // catalogue entry carries its own permission even when the body stays cold.
+  const directory=[];
+  if(options.weakMatchesAsNavigation)for(const memory of preferred){
+    if(directory.length>=slots-preferredBodies.length)break;
+    if(directMaterial(memory)||!sourceAllowed(memory.id))continue;
+    directory.push({id:memory.id,kind:memory.kind,scope:memory.scope,title:memory.documentTitle??memory.organization?.subject?.title,
+      ...(memory.readingStage?.length?{formedAt:bookReadingLocation(book,memory.readingStage.at(-1)!.end)}:{}),navigationOnly:true as const});
+  }
+  const memoryIds=[...required,...preferredBodies].map(m=>m.id),unavailableMemoryIds=[...requiredMemories].filter(id=>!candidates.some(m=>m.id===id));
+  return{originalRanges,nearbyRanges,views,chats,previousReaderExchangeAnswered,sidebarExchangeIds,ownSceneChatIds:[...ownSceneChatIds],memoryIds,unavailableMemoryIds,...(directory.length?{directory}:{}),omitted:{views:pool.length-views.length,chats:eligibleChats.length-chats.length,relatedDocuments:related.length-memoryIds.length-directory.length},notice:'首包按当前获准片段与明确关联选择，未选资料仍可在全部获准资料中搜索、分页发现、成组取完整正文或回查原文；省略不表示资料不存在或理解已完成。首包已有依据时可直接提交有效终态，不必先发现目录再重读。'};
+}
+
+/** The initial scene packet remains part of a saved question's materials.
+ * Recheck directory permissions on dispatch and recovery without counting the
+ * catalogue as body exposure or adding it to the answer's sources. */
+export function sceneMemoryDirectoryIds(messages:readonly ModelMessage[]):string[]{
+  const input=messages.find(message=>message.role==='user');
+  if(!input)return[];
+  try{
+    const packet=JSON.parse(input.content);
+    if(packet?.task==='scene'&&packet.event?.kind==='user-message'&&Array.isArray(packet.directory))return packet.directory.flatMap((entry:unknown)=>{
+      const item=entry as {id?:unknown;navigationOnly?:unknown}|null;
+      return item?.navigationOnly===true&&typeof item.id==='string'?[item.id]:[];
+    });
+  }catch{/* Older first packets can be plain text. */}
+  return[];
 }
 
 /** A saved scene judgment is a partner observation at its formation range. Its
@@ -273,6 +553,10 @@ export function sceneRecordAllowed(state:State,book:Book,record:ReadingRecord):b
 
 export function validateMaterialProjection(state:State,book:Pick<Book,'id'|'version'>,material:ReadingDraftMaterial,resolveSources=true):void{
   const sourceBook=resolveBookVersion(state.books.find(b=>b.id===book.id),book.version);
+  if(material.replyMode!==undefined){
+    const decision=material.replyMode;
+    if(!decision||typeof decision.turnId!=='string'||!decision.turnId||!isReplyMode(decision.mode))throw Error('本轮交流方式记录无效');
+  }
   if(material.sceneOpportunity?.preview){
     const original=sourceBook;
     if(material.taskRole!=='scene'||!original)throw Error('预读材料只属于原书的现场任务');
@@ -304,7 +588,7 @@ export function validateMaterialProjection(state:State,book:Pick<Book,'id'|'vers
   }
   if(material.taskRole!==undefined&&!['scene','maintenance'].includes(material.taskRole))throw Error('任务供材职责无效');
   if(material.sceneCommentIds!==undefined&&(material.taskRole!=='scene'||!Array.isArray(material.sceneCommentIds)||!material.sceneCommentIds.length||new Set(material.sceneCommentIds).size!==material.sceneCommentIds.length||material.sceneCommentIds.some(id=>typeof id!=='string'||!id||!material.chatIds.includes(id))))throw Error('现场实际评论触发身份无效');
-  if(material.sceneOrigin!==undefined){const o=material.sceneOrigin;if(material.taskRole!=='scene'||!o||typeof o.instanceId!=='string'||!o.instanceId||typeof o.sessionId!=='string'||!o.sessionId||!Number.isSafeInteger(o.generation)||o.generation<0||!Number.isSafeInteger(o.dialogueRevision)||o.dialogueRevision<0)throw Error('现场表达形成身份无效');}
+  if(material.sceneOrigin!==undefined){const o=material.sceneOrigin;if(material.taskRole!=='scene'||!o||typeof o.instanceId!=='string'||!o.instanceId||typeof o.sessionId!=='string'||!o.sessionId||!Number.isSafeInteger(o.generation)||o.generation<0||!Number.isSafeInteger(o.dialogueRevision)||o.dialogueRevision<0||o.frontendModelStamp!==undefined&&!/^[a-f0-9]{64}$/u.test(o.frontendModelStamp))throw Error('现场表达形成身份无效');}
   if(material.maintenanceViewTargets!==undefined&&(material.taskRole!=='maintenance'||!material.maintenanceJobId||!Array.isArray(material.maintenanceViewTargets)||JSON.stringify(material.maintenanceViewTargets)!==JSON.stringify(canonicalMaintenanceViewTargets(material.maintenanceViewTargets))||resolveSources&&material.maintenanceViewTargets.some(target=>target.startsWith('view:')&&!state.publishedViews?.some(view=>view.id===target.slice(5)&&view.bookId===book.id&&!!sourceBook&&bookVersionAllowsRanges(sourceBook,view.version,view.evidence)&&viewReadableByPartner(state,view)))))throw Error('维护派生视图目标无效');
   if(material.viewIds!==undefined&&(!Array.isArray(material.viewIds)||new Set(material.viewIds).size!==material.viewIds.length||material.viewIds.some(id=>typeof id!=='string'||!id||resolveSources&&!state.publishedViews?.some(v=>v.id===id&&v.bookId===book.id&&!!sourceBook&&bookVersionAllowsRanges(sourceBook,v.version,v.evidence)&&viewReadableByPartner(state,v)))))throw Error('任务派生视图身份无效');
   if(material.sceneRecordIds!==undefined&&(!Array.isArray(material.sceneRecordIds)||new Set(material.sceneRecordIds).size!==material.sceneRecordIds.length||material.sceneRecordIds.some(id=>typeof id!=='string'||!id||resolveSources&&!state.readings?.some(record=>record.id===id&&!!sourceBook&&sceneRecordAllowed(state,sourceBook,record)))))throw Error('任务现场成果来源无效');

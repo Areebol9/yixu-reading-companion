@@ -4,9 +4,9 @@ import type {ReadingLengthRecoveryCheckpoint} from '../core/maintenance-recovery
 import {Context} from '@deepseek-ai/cordis';
 import Timer from '@deepseek-ai/cordis-plugin-timer';
 import Projection from '@deepseek-ai/dsh-session-projection';
-import Llm,{createUserMessage,createAssistantMessage,createSystemMessage,createToolResultMessage,LlmAdapter,ReasoningEffortId,ToolCallId} from '@deepseek-ai/dsh-llm';
+import Llm,{createUserMessage,createAssistantMessage,createSystemMessage,createToolResultMessage,LlmAdapter,projectToolUpdates,ReasoningEffortId,ToolCallId} from '@deepseek-ai/dsh-llm';
 import type {ContentBlock,GenerateOptions,StreamChunk} from '@deepseek-ai/dsh-llm';
-import Sessions,{SessionId} from '@deepseek-ai/dsh-session';
+import Sessions,{SessionId,SessionLogOffset} from '@deepseek-ai/dsh-session';
 import type {Session,SessionSeq} from '@deepseek-ai/dsh-session';
 import Prompt from '@deepseek-ai/dsh-system-prompt';
 import Tools from '@deepseek-ai/dsh-tools';
@@ -21,6 +21,7 @@ import type {ReadingAcceptance} from '../core/reading-output.ts';
 import {nativeSessionHeadersEqual} from '../core/agent-port.ts';
 import type {AgentRunRequest,AgentRunner,AgentOperation,AgentSessionRecovery,AgentSessionStore,AgentSessionSnapshot,NativeSessionReference} from '../core/agent-port.ts';
 import type {AgentModelReply,ModelMessage,ModelToolCall} from '../core/types.ts';
+import {matchingResponsesReplay} from '../core/openai-responses.ts';
 import {readingRequestPayloadHash} from '../core/terminated-reading-continuation.ts';
 import {ProductSessionPersistence,inspectAgentSession,inspectNativeSession,migrateProductSession,nativeSessionSnapshot,createNativeSessionReader,reconcileNativeResumePrefix,projectCompletedConversationSurface} from './session-persistence.ts';
 import {validateStoredEvents,materializeCreateHeader} from '@deepseek-ai/dsh-session-persistence';
@@ -29,7 +30,7 @@ import {installTaskCapabilities,waitForNativeTask,allowsTaskPlanning} from './ta
 import {DelegationCoordinator} from './delegation.ts';
 import {scopeOf} from '@deepseek-ai/dsh-scope';
 import {installReadToolOwner} from './read-tool-owner.ts';
-import {encodeMaterialInput,MATERIAL_CONTINUATION} from '../core/material-input.ts';
+import {encodeMaterialInput,projectCurrentMaterialInputs,MATERIAL_CONTINUATION} from '../core/material-input.ts';
 import {hashText} from '../core/text-hash.ts';
 import {samePhysicalPath} from '../host/path-identity.ts';
 
@@ -44,14 +45,20 @@ function bootstrapHistory(session:Session,messages:ModelMessage[],service:AgentR
   let step=0,stepOpen=false,modelCalls=0;const turn=1,calls=new Map<string,ReturnType<Session['append']>['seq']>();
   session.append('turn/start',{turn});
   for(const message of messages.slice(0,end)){
-    if(!stepOpen){step++;session.append('step/start',{turn,step});stepOpen=true;}
+    if(!stepOpen){
+      step++;session.append('step/start',{turn,step});stepOpen=true;
+      // The native format always reserves its first surface node for the
+      // system prompt, including imported requests without a system message.
+      if(step===1&&messages[0]?.role!=='system')session.append('system/message',{turn,step,message:createSystemMessage('')},{surfaceOp:'append'});
+    }
     if(message.role==='system')session.append('system/message',{turn,step,message:createSystemMessage(message.content)},{surfaceOp:'append'});
     else if(message.role==='user')session.append('user/message',createUserMessage({source:{kind:'user'},content:[{type:'text',text:message.content}]}),{surfaceOp:'append'});
     else if(message.role==='assistant'){
       if(calls.size)throw Error('原运输历史的上一工具结果尚未收齐');modelCalls++;const content:ContentBlock[]=[];
       if(message.reasoning_content)content.push({type:'reasoning',text:message.reasoning_content});if(message.content)content.push({type:'text',text:message.content});
       for(const call of message.tool_calls??[])content.push({type:'tool-call',id:ToolCallId(call.id),name:call.function.name,arguments:call.function.arguments});
-      session.append('assistant/message',{turn,step,message:createAssistantMessage({content,source:{provider,model:service.model}}),stream:[]},{surfaceOp:'append'});
+      const replay=matchingResponsesReplay(message.providerReplay,message);
+      session.append('assistant/message',{turn,step,message:createAssistantMessage({content,source:{provider,model:service.model,...(replay?{replayState:{response:replay}}:{})}}),stream:[]},{surfaceOp:'append'});
       for(const call of message.tool_calls??[]){const event=session.append('tool/call',{turn,step,callId:ToolCallId(call.id),name:call.function.name,arguments:call.function.arguments});calls.set(call.id,event.seq);}
       if(!message.tool_calls?.length){session.append('step/end',{turn,step});stepOpen=false;}
     }else if(message.role==='tool'){
@@ -64,8 +71,47 @@ function bootstrapHistory(session:Session,messages:ModelMessage[],service:AgentR
   session.append('turn/end',{turn,reason:{kind:'completed'}});return{calls:modelCalls,pending};
 }
 
-export function modelMessages(options:GenerateOptions):ModelMessage[]{
-  const messages=options.messages.map(message=>{
+type RetiredPreparation={assistantId?:string; toolCalls:ReadonlySet<string>};
+
+export function modelMessages(options:GenerateOptions,retiredPreparation?:RetiredPreparation):ModelMessage[]{
+  const messages:ModelMessage[]=[];
+  let currentReaderTurn:ModelMessage|undefined;
+  let retiredCalls: Set<string>|undefined;
+  for(const message of options.messages){
+    if(message.role==='assistant'){
+      retiredCalls=undefined;
+      if(retiredPreparation&&message.id===retiredPreparation.assistantId){retiredCalls=new Set(retiredPreparation.toolCalls);continue;}
+    }
+    if(message.role==='tool'&&retiredCalls?.delete(message.toolCallId))continue;
+    // These source shapes are emitted by the installed loop and directory
+    // plugins but the loop does not re-export the declaration for its source.
+    const source=message.role==='user'?message.source as {kind:string;form?:string;sections?:{name:string;text:string}[]}|undefined:undefined;
+    if(source?.kind==='yixu-completed-conversation'||source?.kind==='working-directory')continue;
+    if(source?.kind==='runtime-context'&&source.form==='snapshot'&&Array.isArray(source.sections)){
+      // Previously saved work can contain executor sections. Their original
+      // bytes stay in JSONL, while domain sections keep their exact text.
+      for(const section of source.sections){
+        if(section.name==='working-directory:current'||section.name==='yixu:task-identity'||!section.text||(section.name==='yixu:task-state'&&section.text==='{}'))continue;
+        if(section.name==='yixu:domain-state'){
+          const items:unknown=JSON.parse(section.text);
+          if(Array.isArray(items)&&items.every(item=>item&&typeof item.text==='string')){
+            for(const item of items)if(item.text){
+              const context:ModelMessage={role:'user',content:item.text};
+              if(item.name==='yixu:message-emoji-reactions'&&currentReaderTurn&&messages.at(-1)===currentReaderTurn)messages.splice(messages.length-1,0,context);
+              else messages.push(context);
+            }
+            continue;
+          }
+        }
+        if(retiredPreparation&&section.name==='yixu:task-state'){
+          const state=JSON.parse(section.text) as {preparation?:string;instruction?:string};
+          if(state.preparation!==undefined){if(state.instruction)messages.push({role:'user',content:JSON.stringify({instruction:state.instruction})});continue;}
+        }
+        messages.push({role:'user',content:section.text});
+      }
+      continue;
+    }
+    if(source?.kind==='runtime-context'&&message.content.length===1&&message.content[0].type==='text'&&message.content[0].text==='Current runtime context: none. Earlier runtime-context snapshots no longer apply.')continue;
     if(message.role==='developer')throw Error('当前Chat Completions渠道未声明原生toolUpdate开发者消息能力');
     let content='',reasoning='';const tool_calls:ModelToolCall[]=[];
     for(const block of message.content){
@@ -75,17 +121,33 @@ export function modelMessages(options:GenerateOptions):ModelMessage[]{
       else if(block.type==='tool-addition'||block.type==='tool-removal')throw Error('当前Chat Completions渠道不支持原生toolUpdate内容');
       else throw Error('当前共读渠道不支持该类Agent内容');
     }
-    return{role:message.role,content,...(tool_calls.length?{tool_calls}:{}),...(message.role==='assistant'?{reasoning_content:reasoning}:{}),...(message.role==='tool'?{tool_call_id:message.toolCallId}:{})};
-  });
+    const opaque=message.role==='assistant'?message.source.replayState as {response?:unknown}|undefined:undefined;
+    if(source?.kind==='yixu-runtime'&&message.role==='user'){
+      let packet;
+      try{packet=JSON.parse(content);}catch{}
+      if(packet?.format==='yixu-task-input-v1'&&Array.isArray(packet.parts)&&packet.parts.length&&packet.parts.every((part:unknown)=>part&&typeof part==='object'&&'role' in part&&part.role==='user'&&'content' in part&&typeof part.content==='string')){
+        for(const part of packet.parts){
+          const projected:ModelMessage={role:'user',content:part.content};
+          messages.push(projected);
+          let turn;try{turn=JSON.parse(part.content);}catch{continue;}
+          if(turn?.task==='conversation'&&typeof turn.userChatId==='string'&&typeof turn.userText==='string')currentReaderTurn=projected;
+        }
+        continue;
+      }
+    }
+    const replay=matchingResponsesReplay(opaque?.response,{content,tool_calls,reasoning_content:reasoning});
+    messages.push({role:message.role,content,...(tool_calls.length?{tool_calls}:{}),...(message.role==='assistant'?{reasoning_content:reasoning}:{}),...(replay?{providerReplay:replay}:{}),...(message.role==='tool'?{tool_call_id:message.toolCallId}:{})});
+  }
   return options.system?[{role:'system',content:options.system},...messages]:messages;
 }
 
-type Received={response:AgentModelReply;agentCallId:string;tools:ReadonlySet<string>;failure?:ModelOutputError};
-/** Only provider adaptation lives here. No domain acceptance, tool filtering or added prompts. */
+type Received={response:AgentModelReply;agentCallId:string;tools:ReadonlySet<string>;preparationTool?:string;failure?:ModelOutputError};
+/** Translate the admitted native surface to the application transport. */
 class TaskModel<T> extends LlmAdapter{
   calls=0;nativeSession?:Session;checkpoint?:()=>Promise<void>;reference?:NativeSessionReference;replay?:AgentSessionRecovery;
   readonly recordedCalls=new Set<string>();
   nativeReceiptCall?:string;
+  retiredPreparation?:RetiredPreparation;
   afterDispatch?:(inputTokens:number)=>Promise<void>;
   pruningFailure?:unknown;
   exposureFailure?:unknown;
@@ -100,12 +162,14 @@ class TaskModel<T> extends LlmAdapter{
     if(auxiliary&&!['compaction','session-title'].includes(options.purpose!))throw Error('不支持的Agent辅助用途：'+options.purpose);
     this.input.assertCurrent();options.signal?.throwIfAborted();
     const replay=auxiliary?undefined:this.replay;if(!auxiliary)this.replay=undefined;
+    const messages=modelMessages(options,this.retiredPreparation),modelTools=(options.tools??[]).map(tool=>({name:tool.name,description:tool.description,parameters:tool.parameters}));
+    const dispatchedTools=replay?this.input.resumePayload?.tools??modelTools:modelTools;
+    const preparationTool=replay?.preparationTool;
     const native=this.nativeSession,agentCallId=replay?.agentCallId??replay?.requestId??id();
     const recorded=this.recordedCalls.has(agentCallId);
     if(!auxiliary&&!recorded)this.calls++;
     if(!auxiliary&&!replay&&typeof this.input.maxCalls==='number'&&this.calls>this.input.maxCalls)throw Error('本轮已达到模型处理次数上限，原记录保留');
     if(native){if(!recorded){const link={agentCallId,ordinal:Math.max(1,this.calls),taskExecutionId:this.input.session?.id??String(native.id),...(options.purpose?{purpose:options.purpose}:{})};if(this.reference)this.reference.calls.push({...link,boundarySeq:native.seq});else native.append('yixu/model-request',link);}await this.checkpoint!();}
-    const messages=modelMessages(options),modelTools=(options.tools??[]).map(tool=>({name:tool.name,description:tool.description,parameters:tool.parameters}));
     const surfaceHash=await readingRequestPayloadHash(messages,modelTools),eventSeqs=native?[...native.surface.nodes]:[];
     const liveBlocks=new IncrementalModelBlocks();
     let response:AgentModelReply,failure:ModelOutputError|undefined;
@@ -120,7 +184,7 @@ class TaskModel<T> extends LlmAdapter{
       if(error instanceof ModelOutputError){failure=error;const raw=error.response as AgentModelReply,terminal=raw.rawTerminal?.message;
         // Partial or structurally invalid calls are evidence, never executable calls.
         response={...raw,reasoning:raw.reasoning??(typeof terminal?.reasoning_content==='string'?terminal.reasoning_content:''),toolCalls:raw.toolCalls??[],finish:raw.toolCalls?.length?'tool_calls':'stop'};
-      }else{if(!auxiliary)this.failure=error;const state=native&&await this.input.session?.requestState?.(agentCallId);if(native&&state==='not-dispatched'){if(this.reference)this.reference.calls.find(call=>call.agentCallId===agentCallId)!.notDispatched=true;else native.append('yixu/model-not-dispatched',{agentCallId});if(!auxiliary)this.calls--;await this.checkpoint!();}else if(native&&state==='terminal-no-result'&&this.reference){this.reference.calls.find(call=>call.agentCallId===agentCallId)!.terminalNoResult=true;await this.checkpoint!();}throw error;}
+      }else{if(!auxiliary)this.failure=error;const state=native&&await this.input.session?.requestState?.(agentCallId);if(native&&state==='not-dispatched'){if(this.reference)Object.assign(this.reference.calls.find(call=>call.agentCallId===agentCallId)!,{notDispatched:true,notDispatchedEvidence:{kind:'core-admission-rejected',at:Date.now()}});else native.append('yixu/model-not-dispatched',{agentCallId});if(!auxiliary)this.calls--;await this.checkpoint!();}else if(native&&state==='terminal-no-result'&&this.reference){this.reference.calls.find(call=>call.agentCallId===agentCallId)!.terminalNoResult=true;await this.checkpoint!();}throw error;}
     }
     if(failure){const terminal=response.rawTerminal?.message;response={...response,reasoning:response.reasoning??(typeof terminal?.reasoning_content==='string'?terminal.reasoning_content:''),toolCalls:failure.reason==='reading-output-length'?[]:response.toolCalls??[],finish:failure.reason==='reading-output-length'?'stop':response.finish};}
     this.recordedCalls.add(agentCallId);
@@ -131,10 +195,12 @@ class TaskModel<T> extends LlmAdapter{
     // Surface faults stop the next step after native response recording has completed.
     if(!replay&&!auxiliary)try{await this.afterDispatch?.(response.input);}catch(error){this.pruningFailure=error;}
     this.nativeReceiptCall=agentCallId;
-    if(!auxiliary){const received={response,agentCallId,tools:new Set((replay?this.input.resumePayload?.tools??modelTools:modelTools).map(tool=>tool.name)),...(failure?{failure}:{})};this.last=received;for(const call of response.toolCalls)this.replies.set(call.id,received);}
-    for(const chunk of liveBlocks.finish(response))yield chunk;
+    if(!auxiliary){const received={response,agentCallId,tools:new Set(dispatchedTools.map(tool=>tool.name)),...(preparationTool?{preparationTool}:{}),...(failure?{failure}:{})};this.last=received;for(const call of response.toolCalls)this.replies.set(call.id,received);}
+    // Keep the exact settled carrier in the native log for replay; do not stream preparation prose.
+    for(const chunk of liveBlocks.finish(response))if(!preparationTool||chunk.type!=='text-delta')yield chunk;
     if(!response.estimated)yield{type:'usage',usage:{inputTokens:response.input,outputTokens:response.output,totalTokens:response.input+response.output}};
-    yield{type:'finish',reason:{kind:response.rawTerminal?.finishReason==='length'?'max-tokens':response.finish==='tool_calls'?'tool-calls':'stop'}};
+    const providerReplay=matchingResponsesReplay(response.providerReplay,{content:response.content,tool_calls:response.toolCalls,reasoning_content:response.reasoning});
+    yield{type:'finish',reason:{kind:response.rawTerminal?.finishReason==='length'?'max-tokens':response.finish==='tool_calls'?'tool-calls':'stop'},...(providerReplay?{replayState:{response:providerReplay}}:{})};
   }
 }
 
@@ -174,6 +240,8 @@ export class HarnessRuntime implements AgentRunner{
   private async runBound<T>(input:AgentRunRequest<T>,attached?:{agent:AgentHandle['agent'];ready():void;admission:Promise<void>}):Promise<T>{
     if(this.closing)throw Error('Agent宿主正在关闭');input.assertCurrent();input.signal.throwIfAborted();
     if(input.maxCalls!=='host-admitted'&&(!Number.isInteger(input.maxCalls)||input.maxCalls<1))throw Error('Agent处理次数无效');
+    if(input.session?.recovery?.preparationTool&&input.session.recoveryAuthorization?.kind!=='explicit-resume')throw Error('旧回应方式判定已保留，请明确继续原任务');
+    const preparation=input.preparation;
     const ctx=await this.context();if(this.closing)throw Error('Agent宿主正在关闭');const taskId=input.session?.id??id(),nativeId=input.session?.nativeId??taskId,startEventCount=input.session?.startEventCount??0,sessionDirectory=input.sessionDirectory??input.projectDirectory,provider='yixu-task-'+nativeId,adapter=new TaskModel(input,sessionId=>this.adapters.get(sessionId));
     if(this.retiredSessions.has(nativeId))throw Error('原生上下文已因权限或身份变化释放，须沿当前合法上下文接续');
     if(!nativeId||!Number.isSafeInteger(startEventCount)||startEventCount<0)throw Error('Agent原生上下文身份或本任务起点无效');
@@ -217,7 +285,12 @@ export class HarnessRuntime implements AgentRunner{
       outcomes.set(String(execution.callId),{value:committed});execution.concludeTurn();return{accepted:true};
     };
     const assertOpen=(signal:AbortSignal)=>{if(adapter.exposureFailure)throw adapter.exposureFailure;input.assertCurrent();input.signal.throwIfAborted();signal.throwIfAborted();};
-    const refreshMaterialSurface=async()=>{if(taskAgent&&input.materialExposure?.current)await input.materialExposure.current({messages:modelMessages({provider,model:input.service.model,messages:taskAgent.session.deriveMessages()})});};
+    const refreshMaterialSurface=async()=>{
+      if(!taskAgent||!input.materialExposure?.current)return;
+      const {session}=taskAgent;
+      const {messages}=projectToolUpdates(session.deriveMessages(),session.requestHeader()?.tools,undefined,session.toolHistory());
+      await input.materialExposure.current({messages:modelMessages({provider,model:input.service.model,messages:[...messages]},adapter.retiredPreparation)});
+    };
     const checkReadingFailure=async(failures:string[],response:AgentModelReply,toolCallId:string)=>{
       if(input.lengthRecovery!=='maintenance'||!input.recoveryProgress||!taskAgent)return;
       // Trusted domain progress and durable runtime events own this decision.
@@ -268,6 +341,7 @@ export class HarnessRuntime implements AgentRunner{
       return feedback;
     };
     const parseFinal=async(received:Received,execution:ToolRunContext)=>{
+      if(received.preparationTool)return{accepted:false,originalReplyRetained:true};
       if(await recoverValue(received,execution,true))return{accepted:true,recovered:true};
       if(input.preparation&&!input.preparation.ready())return{accepted:false,errors:[input.preparation.instruction],originalReplyRetained:true};
       if(input.readingExit?.accept)return reading(received,execution,true);
@@ -341,19 +415,42 @@ export class HarnessRuntime implements AgentRunner{
         // Cordis service isolation plus native agent scope: one policy per authorized task.
         if(!legacy){const isolated=scope.isolate('compaction');await isolated.plugin(ReadingCompactionEngine,{maxTokens:input.service.maxOutput,headroomTokens:input.service.maxOutput});const engine=isolated.get('compaction');if(!engine)throw Error('本任务原生压缩实例尚未就绪');(engine as ReadingCompactionEngine).contextKind=input.task?.role==='companion'?'conversation':'task';this.compactors.set(taskId,{agent,engine:engine as ReadingCompactionEngine});}
         const nativeTools=legacy?[]:await installTaskCapabilities(scope,agent,input);
-        if(!legacy){const{installReadingSpill}=await import('./spill.ts');const spill=await installReadingSpill(scope,agent,input as AgentRunRequest<unknown>,()=>reference,checkpoint);nativeTools.push(...spill.tools);adapter.afterDispatch=spill.afterDispatch;}
+        const spill=legacy?undefined:await (await import('./spill.ts')).installReadingSpill(scope,agent,input as AgentRunRequest<unknown>,()=>reference,checkpoint);
+        if(spill){nativeTools.push(...spill.tools);adapter.afterDispatch=spill.afterDispatch;}
         if(!legacy&&input.delegation&&allowsTaskPlanning(input)){delegation=new DelegationCoordinator(scope,agent,input.delegation,input as unknown as AgentRunRequest<unknown>,(child,childAgent)=>this.bindAttached(child,childAgent),execution=>{const received=adapter.received(String(execution.callId));if(!received)throw Error('任务委派缺少真实父工具原调用');return operation(received,String(execution.callId));});nativeTools.push(...delegation.install());}
         const allowedNames=new Set([...nativeTools,...input.tools.map(tool=>tool.name),input.submit.name,...(input.readingExit?[input.readingExit.name]:[]),...(input.readingExit?.reaction?[input.readingExit.reaction.name]:[]),TERMINAL]);
-        const visible=(name:string)=>{const preparing=input.preparation&&!input.preparation.ready(),final=typeof input.maxCalls==='number'&&adapter.calls>=input.maxCalls-1;return allowedNames.has(name)&&name!==TERMINAL&&(!preparing||name===input.preparation!.toolName)&&(!final||!input.answerBudget||name===input.readingExit?.name||input.answerBudget.allowSubmit&&name===input.submit.name);};
-        scope.tools.guard(execution=>execution.agent!==agent?undefined:execution.name===TERMINAL?terminalAdmissions.has(String(execution.callId))?undefined:'该终态入口仅接收原生停止事件':adapter.received(String(execution.callId))?.failure?'原答尚未通过完整性检查，保留原调用但不执行':allowedNames.has(execution.name)&&adapter.received(String(execution.callId))?.tools.has(execution.name)?undefined:'该工具不属于本次真实派发能力');
+        const visible=(name:string)=>{
+          const preparing=preparation&&!preparation.ready(),final=typeof input.maxCalls==='number'&&adapter.calls>=input.maxCalls-1;
+          return allowedNames.has(name)&&name!==TERMINAL&&(!spill?.tools.includes(name)||spill.hasResults())&&(!preparing||name===preparation.toolName)&&(!final||!input.answerBudget||name===input.readingExit?.name||input.answerBudget.allowSubmit&&name===input.submit.name);
+        };
+        scope.tools.guard(execution=>{
+          if(execution.agent!==agent)return;
+          if(execution.name===TERMINAL)return terminalAdmissions.has(String(execution.callId))?undefined:'该终态入口仅接收原生停止事件';
+          const received=adapter.received(String(execution.callId));
+          if(received?.preparationTool)return '旧回应方式判定仅保留原回执';
+          if(received?.failure)return '原答尚未通过完整性检查，保留原调用但不执行';
+          if(!allowedNames.has(execution.name)||!received?.tools.has(execution.name))return '该工具不属于本次真实派发能力';
+        });
         scope.systemPrompt.section({name:'yixu:task',order:1,complete:true,interpolate:false,text:input.messages.filter(message=>message.role==='system').map(message=>message.content).join('\n')});
-        scope.systemPrompt.context({name:'yixu:task-state',order:300,required:true,interpolate:false,text:()=>JSON.stringify({...(input.preparation&&!input.preparation.ready()?{preparation:input.preparation.instruction}:{}),...(typeof input.maxCalls==='number'?{calls:adapter.calls,remaining:input.maxCalls-adapter.calls,...(input.answerBudget?{instruction:input.maxCalls-adapter.calls<=1?input.answerBudget.instruction:'已有资料足够时直接回答。'}:{})}:{})})});
+        // The working-directory service still resolves and logs cwd. Its required
+        // upstream contribution is shadowed here so assembly and refresh omit it.
+        scope.systemPrompt.suppressRuntimeContext();
+        scope.systemPrompt.context({name:'working-directory:current',order:0,required:false,interpolate:false,text:''});
+        scope.systemPrompt.context({name:'yixu:task-state',order:300,required:true,interpolate:false,text:()=>{
+          const preparing=preparation&&!preparation.ready()?preparation.instruction:undefined;
+          const instruction=input.answerBudget&&typeof input.maxCalls==='number'&&input.maxCalls-adapter.calls<=1?input.answerBudget.instruction:undefined;
+          return preparing||instruction?JSON.stringify({preparation:preparing,instruction}):'';
+        }});
         scope.systemPrompt.context({name:'yixu:domain-state',order:310,required:true,interpolate:false,text:()=>{const items=input.runtimeContext?.()??[];return items.length?JSON.stringify(items):'';}});
         // Schema selection is part of native assembly, before header and request admission.
         scope.on('system-prompt/assemble',async(_assembly,context,next)=>{const assembly=await next();if(context.scope!==scopeOf(scope))return assembly;return{...assembly,tools:assembly.tools.filter(tool=>visible(tool.name))};});
-        scope.on('agent/pre-step',async(payload,next)=>{if(payload.agent!==agent)return next();if(fatal)throw fatal;if(adapter.exposureFailure)throw adapter.exposureFailure;if(adapter.pruningFailure)throw adapter.pruningFailure;input.assertCurrent();if(!hasAllowance()&&!adapter.replay)throw Error('本轮已达到模型处理次数上限，原记录保留');return next();});
+        scope.on('agent/pre-step',async(payload,next)=>{if(payload.agent!==agent)return next();if(fatal)throw fatal;if(adapter.exposureFailure)throw adapter.exposureFailure;if(adapter.pruningFailure)throw adapter.pruningFailure;input.assertCurrent();if(input.task?.bulkPreparation)scope.get('goals')?.disarm(agent);if(!hasAllowance()&&!adapter.replay)throw Error('本轮已达到模型处理次数上限，原记录保留');return next();});
         scope.on('agent/error',payload=>{if(payload.agent===agent)fatal??=adapter.failure??payload.error;});
-        scope.on('session/event',(session,event)=>{if(!reference||session.id!==nativeId)return;const call=reference.calls.find(item=>item.agentCallId===adapter.nativeReceiptCall);if(call&&(call.purpose==='compaction'?event.type==='compaction/summary':event.type==='assistant/message'))call.resultSeq=event.seq;});
+        scope.on('session/event',(session,event)=>{
+          if(session.id!==nativeId)return;
+          if(event.type==='assistant/message'&&!event.data.interrupted&&adapter.retiredPreparation&&adapter.last?.preparationTool&&adapter.last.agentCallId===adapter.nativeReceiptCall)adapter.retiredPreparation.assistantId=event.data.message.id;
+          const call=reference?.calls.find(item=>item.agentCallId===adapter.nativeReceiptCall);if(call&&(call.purpose==='compaction'?event.type==='compaction/summary':event.type==='assistant/message'))call.resultSeq=event.seq;
+        });
         scope.on('tools/result',(execution,final)=>{if(execution.agent!==agent)return;const outcome=outcomes.get(String(execution.callId));if(outcome&&!final.isError){result=outcome.value;accepted=true;const goals=scope.get('goals'),goal=goals?.get(agent);if(goal&&goal.phase!=='complete')goals!.complete(agent,goal);}});
         const prepareRead=installReadToolOwner(scope,agent,checkpoint,assertOpen,output);
         for(const tool of input.tools){const {read,...definition}=tool;scope.tools.register({...definition,parameters:tool.parameters as ToolDefinition['parameters'],output,...(read?{isConcurrencySafe:(args:unknown)=>read.isConcurrencySafe(args)}:{}),async execute(args,execution){
@@ -362,7 +459,7 @@ export class HarnessRuntime implements AgentRunner{
           try{
             await refreshMaterialSurface();assertOpen(execution.signal);
             if(read){const currentRead={...read,async apply(candidate:unknown,signal:AbortSignal){try{await refreshMaterialSurface();assertOpen(signal);return await read.apply(candidate,signal);}catch(error){return localFailure(error);}}};return await prepareRead(currentRead,args,execution);}
-            await checkpoint();assertOpen(execution.signal);return await tool.execute(args,execution.signal);
+            await checkpoint();assertOpen(execution.signal);const received=adapter.received(String(execution.callId));return await tool.execute(args,execution.signal,received?operation(received,String(execution.callId)):undefined);
           }catch(error){return localFailure(error);}
         }});}
         if(input.readingExit)scope.tools.register({...input.readingExit,parameters:input.readingExit.parameters as ToolDefinition['parameters'],output,async execute(args,execution){
@@ -387,13 +484,17 @@ export class HarnessRuntime implements AgentRunner{
           if(stoppingAgent!==agent)return;
           if(fatal)throw fatal;
           if(accepted)return;const received=adapter.last;if(!received){fatal=adapter.failure??Error('Agent尚无完整原答');throw fatal;}
+          if(received.preparationTool){
+            if(!hasAllowance())throw Error('已保留旧判定回执，本轮已达到模型处理次数上限');
+            feedback({instruction:input.session?.instruction??MATERIAL_CONTINUATION},received);return;
+          }
           if(received.failure){const rejected=received.failure,repairable=['missing-reading-body','invalid-reading-json','invalid-reading-fields'].includes(rejected.reason??'')||input.lengthRecovery==='maintenance'&&rejected.reason==='reading-output-length';
             if(!repairable||!hasAllowance()){fatal=rejected;throw rejected;}
             if(rejected.reason!=='reading-output-length')await checkReadingFailure(formatFailure(rejected),received.response,'terminal:'+received.agentCallId);
             received.failure=undefined;const jsonParseError=rejected.outcome&&'jsonParseError'in rejected.outcome?rejected.outcome.jsonParseError:undefined;
             feedback(rejected.reason==='reading-output-length'?await lengthFeedback(received.response):{accepted:false,reason:rejected.reason,error:rejected.reason==='invalid-reading-json'?'JSON语法无效：'+rejected.message:rejected.message,...(jsonParseError?{jsonParseError,jsonErrorLocation:readingJsonErrorLocation(rejected.response.content,jsonParseError)}:{}),originalReplyRetained:true,instruction:'原答已保存；沿原任务和已取得材料修正，不改写已有原答。'},received);return;
           }
-          if(input.preparation&&!input.preparation.ready()){if(!hasAllowance())throw Error('材料准备尚未完成');feedback({preparation:input.preparation.instruction},received);return;}
+          if(preparation&&!preparation.ready()){if(!hasAllowance())throw Error('材料准备尚未完成');feedback({preparation:preparation.instruction},received);return;}
           const goal=scope.get('goals')?.get(agent);if(goal?.phase==='active'&&goal.activation==='armed')return;
           const callId=ToolCallId('terminal:'+received.agentCallId);terminalAdmissions.add(callId);
           let final:Awaited<ReturnType<typeof agent.ctx.tools.execute>>;try{final=await agent.ctx.tools.execute({callId,name:TERMINAL,arguments:{},agent,signal});}finally{terminalAdmissions.delete(callId);}
@@ -424,8 +525,14 @@ export class HarnessRuntime implements AgentRunner{
       else if(retained){handle=retained;taskAgent=handle.agent;Object.assign(taskAgent.options,agentOptions);await setupTurn(taskAgent.ctx,taskAgent);}
       else{handle=nativeExists||legacy&&input.session?.mode==='resume'?await ctx.get('agents')!.resume({resumeSessionId:SessionId(nativeId),signal:input.signal,agentOptions,setup:setupTurn}):await ctx.get('agents')!.create({sessionId:SessionId(nativeId),...(seed?{seed}:{}),...(sessionDirectory?{meta:{cwd:sessionDirectory}}:{}),signal:input.signal,agentOptions,setup:setupTurn});this.active.add(handle);taskAgent=handle.agent;}
       if(this.closing)throw Error('Agent宿主正在关闭');
+      const taskInputRecorded=!!input.session&&!retained&&taskAgent!.session.snapshotEvents(SessionLogOffset(startEventCount)).some(event=>
+        event.type==='user/message'&&event.data.source.kind==='yixu-runtime'||
+        event.type==='agent/inbox/spliced'&&event.data.inserted.some(message=>message.role==='user'&&message.source.kind==='yixu-runtime'));
+      const projectAtStart=input.session?.projectCompletedConversation&&!taskInputRecorded&&!input.session.recovery;
       if(input.session?.appendInput&&nativeExists&&reference){
         if(reference.eventCount!==startEventCount||startEventCount>0&&reference.closedEventCount!==startEventCount)throw Error('持续上下文的原任务前缀尚未收妥，未改投下一任务');
+        reconcileNativeResumePrefix(taskAgent!.session,reference);
+      }else if(projectAtStart&&reference){
         reconcileNativeResumePrefix(taskAgent!.session,reference);
       }
       if(!legacy&&!reference)reference={kind:'dsh-native-session-v1',backend:'jsonl',sessionId:nativeId,formatVersion:4,header:{...structuredClone(taskAgent!.session.header),delegationDepth:taskAgent!.session.header.delegationDepth??0},eventCount:taskAgent!.session.seq,calls:[],feedbacks:[]};
@@ -436,9 +543,9 @@ export class HarnessRuntime implements AgentRunner{
       }
       adapter.nativeSession=taskAgent!.session;adapter.checkpoint=checkpoint;adapter.reference=reference;
       if(input.projectDirectory){const working=ctx.get('workingDirectory') as {set(agent:AgentHandle['agent'],path:string,signal?:AbortSignal):Promise<string>}|undefined;if(working)await working.set(taskAgent!,input.projectDirectory,input.signal);else if(this.options&&'context'in this.options)throw Error('正式宿主须提供workingDirectory服务');}
-      let initialFailure:ModelOutputError|undefined,taskInputRecorded=false;
-      if(input.session&&!(retained&&input.session.appendInput&&!input.session.recovery&&startEventCount===taskAgent!.session.seq)){const snapshot=nativeSessionSnapshot(taskAgent!.session);taskInputRecorded=snapshot.events.slice(startEventCount).some(raw=>{const event=raw as import('@deepseek-ai/dsh-session').SessionEvent;return event.type==='user/message'&&event.data.source.kind==='yixu-runtime'||event.type==='agent/inbox/spliced'&&event.data.inserted.some(message=>message.role==='user'&&message.source.kind==='yixu-runtime');});const inspected=reference?inspectNativeSession(snapshot,reference):inspectAgentSession(snapshot),history={calls:inspected.calls.filter(ownsCall)},recovery=input.session.recovery;
-        for(const call of history.calls){adapter.recordedCalls.add(call.agentCallId);if(!call.assistantRecorded&&!call.notDispatched&&(!recovery||call.agentCallId!==(recovery.agentCallId??recovery.requestId)&&call.requestId!==recovery.requestId)){const state=await input.session.requestState?.(call.agentCallId);if(!call.requestId&&state==='not-dispatched'){call.notDispatched=true;if(reference)reference.calls.find(item=>item.agentCallId===call.agentCallId)!.notDispatched=true;else taskAgent!.session.append('yixu/model-not-dispatched',{agentCallId:call.agentCallId});}else if(state==='terminal-no-result'&&reference){reference.calls.find(item=>item.agentCallId===call.agentCallId)!.terminalNoResult=true;}else throw Error('原Agent调用尚无已核验完整回执，未新增派发');}}
+      let initialFailure:ModelOutputError|undefined;
+      if(input.session&&!(retained&&input.session.appendInput&&!input.session.recovery&&startEventCount===taskAgent!.session.seq)){const snapshot=nativeSessionSnapshot(taskAgent!.session);const inspected=reference?inspectNativeSession(snapshot,reference):inspectAgentSession(snapshot),history={calls:inspected.calls.filter(ownsCall)},recovery=input.session.recovery;
+        for(const call of history.calls){adapter.recordedCalls.add(call.agentCallId);if(!call.assistantRecorded&&!call.notDispatched&&(!recovery||call.agentCallId!==(recovery.agentCallId??recovery.requestId)&&call.requestId!==recovery.requestId)){const state=await input.session.requestState?.(call.agentCallId);if(!call.requestId&&state==='not-dispatched'){call.notDispatched=true;if(reference)Object.assign(reference.calls.find(item=>item.agentCallId===call.agentCallId)!,{notDispatched:true,notDispatchedEvidence:{kind:'core-admission-rejected',at:Date.now()}});else taskAgent!.session.append('yixu/model-not-dispatched',{agentCallId:call.agentCallId});}else if(state==='terminal-no-result'&&reference){reference.calls.find(item=>item.agentCallId===call.agentCallId)!.terminalNoResult=true;}else throw Error('原Agent调用尚无已核验完整回执，未新增派发');}}
         adapter.calls=Math.max(adapter.calls,0,...history.calls.filter(call=>!call.notDispatched&&!call.purpose).map(call=>call.ordinal));
         if(recovery){
           const prior=[...history.calls].reverse().find(call=>call.requestId===recovery.requestId||call.agentCallId===(recovery.agentCallId??recovery.requestId));
@@ -447,14 +554,19 @@ export class HarnessRuntime implements AgentRunner{
           // verified native prefix. It still cannot authorize replay of a missing
           // assistant or provide actual usage; pending settlement is fenced upstream.
           if(recovery.response.requestId!==recovery.requestId||![recovery.response.input,recovery.response.output].every(value=>Number.isSafeInteger(value)&&value>=0)||prior&&(prior.requestId!==undefined&&prior.requestId!==recovery.requestId||recovery.agentCallId!==undefined&&prior.agentCallId!==recovery.agentCallId)||recovery.response.estimated&&!recordedOriginal)throw Error('原Agent回执身份或结算未确认');
+          if(recovery.preparationTool){
+            const calls=reference?.calls??[],index=calls.findIndex(call=>call.requestId===recovery.requestId),original=calls[index],seq=original?.resultSeq;
+            const event=seq!==undefined?taskAgent!.session.eventAt(seq as SessionSeq):original&&prior?.assistantRecorded?taskAgent!.session.snapshotEvents(SessionLogOffset(original.boundarySeq),SessionLogOffset(calls[index+1]?.boundarySeq??taskAgent!.session.seq)).find(event=>event.type==='assistant/message'&&!event.data.interrupted):undefined;
+            adapter.retiredPreparation={assistantId:event?.type==='assistant/message'&&!event.data.interrupted?event.data.message.id:undefined,toolCalls:new Set(recovery.response.toolCalls.map(call=>call.id))};
+          }
           if(!prior?.assistantRecorded)adapter.replay=recovery;
-          else if(recovery.outcome&&!prior.feedbackRecorded&&!prior.feedbackPending)initialFailure=new ModelOutputError(recovery.outcome.reason,recovery.response,recovery.outcome.feedbackReason,recovery.outcome);
+          else if(!recovery.preparationTool&&recovery.outcome&&!prior.feedbackRecorded&&!prior.feedbackPending)initialFailure=new ModelOutputError(recovery.outcome.reason,recovery.response,recovery.outcome.feedbackReason,recovery.outcome);
         }
       }
-      if(input.session?.projectCompletedConversation){
-        if(legacy||attached||!input.session.appendInput||input.session.recovery||!reference||reference.closedEventCount!==taskAgent!.session.seq||startEventCount<1)throw Error('资料表面整理只适用于新任务接续已完成的同一对话');
+      if(projectAtStart){
+        if(legacy||attached||!reference||reference.closedEventCount!==taskAgent!.session.seq||startEventCount<1)throw Error('资料表面整理只适用于新任务接续已完成的同一对话');
         input.assertCurrent();input.signal.throwIfAborted();
-        projectCompletedConversationSurface(taskAgent!.session,startEventCount);
+        projectCompletedConversationSurface(taskAgent!.session,reference);
         // These are projection-only events between turns, not a new prompt.
         // The checkpoint must preserve that closed-prefix fact for cold retry.
         reference.closedEventCount=taskAgent!.session.seq;
@@ -463,7 +575,7 @@ export class HarnessRuntime implements AgentRunner{
       const continuationInput=bootstrapPending===undefined?undefined:encodeMaterialInput([...bootstrapPending,{role:'user',content:input.session?.instruction??MATERIAL_CONTINUATION}]);
       const initialLengthFeedback=initialFailure?.reason==='reading-output-length'&&input.lengthRecovery==='maintenance'?await lengthFeedback(initialFailure.response as AgentModelReply):undefined;
       if(initialFailure&&initialFailure.reason!=='reading-output-length')await checkReadingFailure(formatFailure(initialFailure),initialFailure.response as AgentModelReply,'terminal:'+(input.session?.recovery?.agentCallId??input.session?.recovery?.requestId??''));
-      const prompt=createUserMessage({source:{kind:'yixu-runtime'},content:[{type:'text',text:initialFailure?JSON.stringify(initialLengthFeedback??{accepted:false,error:initialFailure.reason==='invalid-reading-json'?'JSON语法无效：'+initialFailure.message:initialFailure.message,reason:initialFailure.reason,...(initialFailure.outcome&&'jsonParseError'in initialFailure.outcome&&typeof initialFailure.outcome.jsonParseError==='string'?{jsonParseError:initialFailure.outcome.jsonParseError,jsonErrorLocation:readingJsonErrorLocation(initialFailure.response.content,initialFailure.outcome.jsonParseError)}:{}),originalReplyRetained:true,instruction:input.session?.instruction??'沿原任务修正已保存结果，不重复已取得材料。'}):continuationInput??(input.session&&!input.session.appendInput&&!(input.session.nativeId&&!taskInputRecorded)&&input.session.mode!=='create'?(input.session.instruction??MATERIAL_CONTINUATION):encodeMaterialInput(input.messages.filter(message=>message.role!=='system')))}]});
+      const prompt=createUserMessage({source:{kind:'yixu-runtime'},content:[{type:'text',text:initialFailure?JSON.stringify(initialLengthFeedback??{accepted:false,error:initialFailure.reason==='invalid-reading-json'?'JSON语法无效：'+initialFailure.message:initialFailure.message,reason:initialFailure.reason,...(initialFailure.outcome&&'jsonParseError'in initialFailure.outcome&&typeof initialFailure.outcome.jsonParseError==='string'?{jsonParseError:initialFailure.outcome.jsonParseError,jsonErrorLocation:readingJsonErrorLocation(initialFailure.response.content,initialFailure.outcome.jsonParseError)}:{}),originalReplyRetained:true,instruction:input.session?.instruction??'沿原任务修正已保存结果，不重复已取得材料。'}):continuationInput??(input.session&&!input.session.appendInput&&!(input.session.nativeId&&!taskInputRecorded)&&input.session.mode!=='create'?(input.session.instruction??MATERIAL_CONTINUATION):encodeMaterialInput(projectCurrentMaterialInputs(input.messages.filter(message=>message.role!=='system'))))}]});
       if(initialFailure&&input.session?.recovery){const link={requestId:input.session.recovery.requestId,messageId:prompt.id};if(reference)reference.feedbacks.push(link);else taskAgent!.session.append('yixu/feedback',link);}
       if(attached){attached.ready();await attached.admission;}else taskAgent!.followup(prompt);
       if(accepted)await taskAgent!.whenIdle();else await waitForNativeTask(ctx,taskAgent!,input.signal,()=>accepted||fatal!==undefined);

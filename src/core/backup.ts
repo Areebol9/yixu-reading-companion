@@ -1,3 +1,4 @@
+import {mergeBulkPreparations} from './bulk-preparation.ts';
 import {sameDocumentOwner} from './book-document-ownership.ts';
 import {validateBookChapters} from './book-directory.ts';
 import {bookVersionPrefixLength} from './book-versions.ts';
@@ -47,6 +48,7 @@ import {partnerAvatarAsset} from './partner-avatar.ts';
 import {conversationBelongsToPartner} from './discussion-recall.ts';
 import {maintenanceProcessed,maintenanceProgressFacts} from './maintenance-progress.ts';
 import {validateFormationSources} from './formation-sources.ts';
+import {sanitizePartnerMomentState} from './partner-moment-state.ts';
 
 /** Restore the saved conversation selection and native segment without moving tasks to another dialogue. */
 function mergeConversationContinuity(target:State,current:State):void{
@@ -285,6 +287,9 @@ export async function restoreBackupState(value:unknown,current:State,store?:Stor
     for (const item of collection) { if (!item || typeof item.id !== 'string' || !item.id || seen.has(item.id)) throw new Error('备份包含重复或无效标识'); seen.add(item.id); }
   }
   for (const p of v.partners) if (typeof p.name !== 'string' || typeof p.traits !== 'string' || !Array.isArray(p.backgroundBooks) || p.backgroundBooks.some(id => !ids.has(id))) throw new Error('伙伴记录无效');
+  // A malformed optional state cannot make otherwise valid personal history
+  // unreadable. Historical task materials and original answers stay untouched.
+  for(const partner of v.partners){const moment=sanitizePartnerMomentState(partner.momentState);if(moment)partner.momentState=moment;else delete partner.momentState;}
   if (!v.partners.some(p => p.id === v.partnerId)) throw new Error('当前伙伴记录无效');
   validatePartnerPersonas(v);
   for(const partner of v.partners)if(partner.avatar?.kind==='image'){
@@ -374,8 +379,8 @@ export async function restoreBackupState(value:unknown,current:State,store?:Stor
   for (const c of v.chats) if ((c.delivery !== undefined && !['pending','failed','answered','stopped'].includes(c.delivery)) || (c.longReply !== undefined && typeof c.longReply !== 'boolean') || (c.expansionOffered !== undefined && (typeof c.expansionOffered !== 'boolean' || c.role !== 'assistant')) || (c.expansionOf !== undefined && (typeof c.expansionOf !== 'string' || c.role !== 'user')) || (c.replyTo !== undefined && typeof c.replyTo !== 'string')) throw new Error('问题处理记录无效');
   for(const c of v.chats)if(c.readingReaction!==undefined){
     const r=c.readingReaction,b=v.books.find(b=>b.id===c.bookId)!;
-    if(!r||typeof r!=='object'||Object.keys(r).some(k=>!['requestKey','raw','status','reason','usageId','attempts'].includes(k))||typeof r.requestKey!=='string'||r.requestKey.length>12000||typeof r.raw!=='string'||r.raw.length>20000||!['saved','delivered','suppressed'].includes(r.status)||c.role!=='assistant'||c.futureGrant||readingReactionPayload(r.raw,true)!==c.text||c.id!=='reading-reaction:'+await hashText(r.requestKey)||r.status==='saved'&&(!c.excluded||c.delivery!=='pending')||r.status==='suppressed'&&(!c.excluded||c.delivery!=='stopped')||r.status==='delivered'&&c.delivery!=='answered')throw Error('提前阅读反应的原文载体或交付状态无效');
-    if(r.reason!==undefined&&typeof r.reason!=='string'||r.usageId!==undefined&&typeof r.usageId!=='string'||r.attempts!==undefined&&(!Array.isArray(r.attempts)||r.attempts.some(a=>!a||typeof a.raw!=='string'||readingReactionPayload(a.raw,true)===undefined||!['saved','delivered','suppressed'].includes(a.status)||a.reason!==undefined&&typeof a.reason!=='string'||a.usageId!==undefined&&typeof a.usageId!=='string')))throw Error('反应尝试的原文与状态无效');
+    if(!r||typeof r!=='object'||Object.keys(r).some(k=>!['requestKey','raw','status','reason','usageId','attempts'].includes(k))||typeof r.requestKey!=='string'||r.requestKey.length>12000||typeof r.raw!=='string'||!['saved','delivered','suppressed'].includes(r.status)||c.role!=='assistant'||c.futureGrant||readingReactionPayload(r.raw,true,{inlineReplyMode:true})!==c.text||c.id!=='reading-reaction:'+await hashText(r.requestKey)||r.status==='saved'&&(!c.excluded||c.delivery!=='pending')||r.status==='suppressed'&&(!c.excluded||c.delivery!=='stopped')||r.status==='delivered'&&c.delivery!=='answered')throw Error('提前阅读反应的原文载体或交付状态无效');
+    if(r.reason!==undefined&&typeof r.reason!=='string'||r.usageId!==undefined&&typeof r.usageId!=='string'||r.attempts!==undefined&&(!Array.isArray(r.attempts)||r.attempts.some(a=>!a||typeof a.raw!=='string'||readingReactionPayload(a.raw,true,{inlineReplyMode:true})===undefined||!['saved','delivered','suppressed'].includes(a.status)||a.reason!==undefined&&typeof a.reason!=='string'||a.usageId!==undefined&&typeof a.usageId!=='string')))throw Error('反应尝试的原文与状态无效');
     const task=ordinaryReadingTask(r.requestKey);
     if(!task||task.kind!==undefined&&task.kind!=='scene'||task.bookId!==b.id||!bookVersionAllowsRanges(b,task.version,task.ranges)||task.partnerId!==c.partnerId||task.source!=='reading'||!task.ranges.length||task.ranges.some(range=>range.end>b.text.length||!covers(c.evidence,range)))throw Error('提前阅读反应与本书任务来源不符');
   }
@@ -487,7 +492,16 @@ export async function restoreBackupState(value:unknown,current:State,store?:Stor
   await mergeQueryCheckpoints(v,current);validateQueryCheckpoints(v);
   mergeCompanionWorkspaces(v,current);
   mergeMaintenanceRecovery(v,current);
+  mergeBulkPreparations(v,current);
   mergePartnerPersonas(v,current);
+  // Revisions belong to a local adoption sequence, not a global clock. Without
+  // its full operation ancestry an imported higher number is no proof that it
+  // succeeds this archive. Keep the valid local branch, including explicit
+  // empty values, and use imported state only when no valid local state exists.
+  for(const partner of v.partners){
+    const local=sanitizePartnerMomentState(current.partners.find(p=>p.id===partner.id)?.momentState);
+    if(local)partner.momentState=local;
+  }
   // Only the local records actually carried into this detached restore need their
   // bodies. Never hydrate the live current archive to merge an older backup.
   const localBodies = v.memories.filter(memory => typeof memory.text !== 'string');

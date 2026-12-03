@@ -37,7 +37,7 @@ export function projectReadingActivities(state:State,live:ReadingActivity[],rece
     activity.sessionId=question?.sessionId??draft?.material?.sceneOrigin?.sessionId??receipt?.material?.sceneOrigin?.sessionId;
     activity.questionId=target.kind==='question'?target.questionId:undefined;activity.jobId=target.kind==='maintenance'?target.jobId:undefined;activity.requestId=usage?.id??(target.kind==='scene'?target.requestId:undefined);
     activity.recovery=recovery;activity.responsibility=recovery.responsibility;
-    activity.reason=recovery.availability==='running'?recovery.reason:job?.status==='blocked'||job?.status==='paused'?job.reason??recovery.reason:draft?.blockedReason??(receipt?.status==='blocked'?receipt.blockedReason:undefined)??checkpoint?.blockedReason??recovery.reason;
+    activity.reason=recovery.availability==='running'||recovery.kind==='settlement'||recovery.kind==='condition'?recovery.reason:job?.status==='blocked'||job?.status==='paused'?job.reason??recovery.reason:draft?.blockedReason??(receipt?.status==='blocked'?receipt.blockedReason:undefined)??checkpoint?.blockedReason??question?.responseFailure??recovery.reason;
     if(recovery.availability==='running')activity.stage='preparing';
     else if(recovery.kind==='settlement')activity.stage='unknown';
     else if(recovery.kind==='history')activity.stage=usage?.readingTaskFailure?'failed':'obsolete';

@@ -1,6 +1,7 @@
 import type {AgentTool} from './agent-port.ts';
-import type {PartnerMaintenanceProposal,PartnerPersonaRevision,PartnerPersonaSource,PartnerThemeRevision,PartnerThemeVersion,State} from './types.ts';
-import {readPartnerThemes} from './partner-persona.ts';
+import type {PartnerMaintenanceProposal,PartnerPersonaRevision,PartnerPersonaSource,PartnerThemeRevision,PartnerThemeVersion,PartnerPersonaSnapshot,PartnerPersonaParameterValue,State} from './types.ts';
+import {getPartnerPersonaParameters,readPartnerThemes} from './partner-persona.ts';
+import {profileParameterDimension,validatePartnerPersonaProfile} from './persona-profile.ts';
 
 const identifier={type:'string',minLength:1};
 const text={type:'string',minLength:1};
@@ -12,7 +13,7 @@ const source={oneOf:[
 const sources={type:'array',minItems:1,items:source,description:'真实使用的认识、交流或已读个人主题版本；memory/chat须给所属书籍与书籍版本。可用本批成功文档的tN，宿主保存后绑定实际ID；目录本身不作来源。'};
 export const partnerMaintenanceSchema={type:'object',description:'仅后台按真实经历维护可变阅读倾向与个人体会，可省略。初始身份、成长背景及用户喜好不能直接改写为伙伴人格。',properties:{
   resolves:{type:'array',minItems:1,uniqueItems:true,items:identifier,description:'可选：本次实际替代或处理的已供入待修订候选id。须同时提交明确persona/themes修订，成功保存后由宿主核对并移除对应候选。'},
-  persona:{type:'object',properties:{partnerId:identifier,baseVersionId:identifier,edits:{type:'array',minItems:1,items:{type:'object',properties:{section:{...text,description:'已提供完整人格中实际Markdown小节名称，仅可变阅读倾向与体会。'},oldText:text,newText:{type:'string'}},required:['section','oldText','newText'],additionalProperties:false}},reason:text,sources},required:['partnerId','baseVersionId','edits','reason','sources'],additionalProperties:false},
+  persona:{type:'object',properties:{partnerId:identifier,baseVersionId:identifier,edits:{type:'array',items:{type:'object',properties:{section:{...text,description:'已提供完整人格中实际Markdown小节名称，仅可变阅读倾向与体会。'},oldText:text,newText:{type:'string'}},required:['section','oldText','newText'],additionalProperties:false}},parameterUpdates:{type:'object',minProperties:1,additionalProperties:{oneOf:[{type:'integer',minimum:1,maximum:5},{type:'string',minLength:1},{type:'array',maxItems:100,uniqueItems:true,items:text}]},description:'参数人格的绝对新值；先取得read_partner_persona_parameters中的有效目录与当前值。只能变更目录已有且未被用户固定或文字覆盖的项目。数字、节奏和题材偏好均沿同一人格版本保存。'},reason:text,sources},required:['partnerId','baseVersionId','edits','reason','sources'],additionalProperties:false},
   themes:{type:'array',minItems:1,items:{type:'object',properties:{partnerId:identifier,themeId:identifier,baseVersionId:identifier,title:text,summary:text,text:{...text,description:'仅新建主题时提供完整正文。接续旧主题仅用精确edits/appendText，未改文字保留。'},edits:{type:'array',minItems:1,items:localEdit},appendText:text,reason:text,sources,retired:{const:true}},required:['partnerId','reason','sources'],oneOf:[{required:['title','summary','text'],not:{anyOf:[{required:['themeId']},{required:['baseVersionId']},{required:['edits']},{required:['appendText']},{required:['retired']}]}},{required:['themeId','baseVersionId'],not:{required:['text']}}],additionalProperties:false}}
 },anyOf:[{required:['persona']},{required:['themes']}],additionalProperties:false};
 
@@ -57,8 +58,16 @@ export function parsePartnerMaintenance(value:unknown):PartnerMaintenanceProposa
   }
   let persona:PartnerPersonaRevision|undefined;
   if(proposal.persona!==undefined){
-    const p=object(proposal.persona,['partnerId','baseVersionId','edits','reason','sources'],'人格局部修订');
-    persona={partnerId:requiredText(p.partnerId,'partnerId'),baseVersionId:requiredText(p.baseVersionId,'人格原版本'),edits:parseEdits(p.edits,true) as PartnerPersonaRevision['edits'],reason:requiredText(p.reason,'人格修改理由'),sources:parseSources(p.sources)};
+    const p=object(proposal.persona,['partnerId','baseVersionId','edits','parameterUpdates','reason','sources'],'人格局部修订');
+    if(!Array.isArray(p.edits))throw Error('人格修订edits须为数组；仅更新参数时使用空数组');
+    let parameterUpdates:Record<string,PartnerPersonaParameterValue>|undefined;
+    if(p.parameterUpdates!==undefined){
+      if(!p.parameterUpdates||typeof p.parameterUpdates!=='object'||Array.isArray(p.parameterUpdates)||!Object.keys(p.parameterUpdates).length)throw Error('人格参数更新须包含明确的绝对新值');
+      for(const value of Object.values(p.parameterUpdates))if(!(typeof value==='number'&&Number.isInteger(value)&&value>=1&&value<=5)&&!(typeof value==='string'&&!!value.trim())&&!(Array.isArray(value)&&value.length<=100&&value.every(tag=>typeof tag==='string'&&!!tag.trim())&&new Set(value).size===value.length))throw Error('人格参数值须为1至5整数、已定义选项或不重复的文字标签');
+      parameterUpdates=structuredClone(p.parameterUpdates) as Record<string,PartnerPersonaParameterValue>;
+    }
+    if(!p.edits.length&&!parameterUpdates)throw Error('人格修订须有实际文字或参数变化');
+    persona={partnerId:requiredText(p.partnerId,'partnerId'),baseVersionId:requiredText(p.baseVersionId,'人格原版本'),edits:p.edits.length?parseEdits(p.edits,true) as PartnerPersonaRevision['edits']:[],...(parameterUpdates?{parameterUpdates}:{}),reason:requiredText(p.reason,'人格修改理由'),sources:parseSources(p.sources)};
   }
   let themes:PartnerThemeRevision[]|undefined;
   if(proposal.themes!==undefined){
@@ -83,13 +92,18 @@ export function parsePartnerMaintenance(value:unknown):PartnerMaintenanceProposa
   return{...(persona?{persona}:{}),...(themes?{themes}:{}),...(resolves?{resolves}:{})};
 }
 
-export const partnerMaintenancePolicy='后台可在原finish_reading中用可选partnerMaintenance接续个人阅读主题和有真实依据的阅读倾向；没有实际变化就省略。人格只按实际小节及精确oldText/newText修改可变倾向，保留初始身份与成长背景；主题新建给完整text，旧主题给原版本及局部edits/appendText。每项给理由和实际使用的memory/chat/theme来源，不以用户口味替换伙伴自己的判断。个人主题是跨书体会入口，剧情与原话继续留在原书。';
+export const partnerMaintenancePolicy='后台可在原finish_reading中用可选partnerMaintenance接续个人阅读主题和有真实依据的阅读倾向；没有实际变化就省略。文字人格按实际小节及精确oldText/newText修改。参数人格可按需调用read_partner_persona_parameters取得目录和当前值，用parameterUpdates提交绝对新值，纯参数修改时edits给空数组；阅读偏好与人格数值沿同一版本维护，用户固定或文字覆盖的维度保持。保留初始身份与成长背景，单次兴奋不直接变成长期性格。主题新建给完整text，旧主题给原版本及局部edits/appendText。每项给理由和实际使用的memory/chat/theme来源，不以用户口味替换伙伴自己的判断。个人主题是跨书体会入口，剧情与原话继续留在原书。';
 
 /** Uses the task's fixed version IDs while rechecking live source permissions at every read. */
-export function partnerPersonaTools(options:{getState:()=>State;partnerId:string;themeVersionIds:readonly string[];assertCurrent:()=>void;onRead?:(themes:PartnerThemeVersion[])=>void|Promise<void>}):AgentTool[]{
+export function partnerPersonaTools(options:{getState:()=>State;partnerId:string;themeVersionIds:readonly string[];personaSnapshot?:PartnerPersonaSnapshot;maintenance?:boolean;assertCurrent:()=>void;onRead?:(themes:PartnerThemeVersion[])=>void|Promise<void>}):AgentTool[]{
   const ids=[...new Set(options.themeVersionIds)];
   const available=()=>{options.assertCurrent();return ids.flatMap(id=>{try{return readPartnerThemes(options.getState(),[id],options.partnerId,{history:true});}catch{return[];}});};
   return[
+    ...(options.maintenance&&options.personaSnapshot?.profile?[{name:'read_partner_persona_parameters',description:'后台按需读取本任务人格快照中的参数目录、完整语义标尺和当前值，供有来源的长期倾向或阅读偏好修订。目录本身不作为经历来源。',parameters:{type:'object',properties:{},additionalProperties:false},execute:async(raw:Record<string,unknown>,signal:AbortSignal)=>{
+      signal.throwIfAborted();object(raw,[],'人格参数目录参数');options.assertCurrent();
+      const snapshot=options.personaSnapshot!,profile=snapshot.profile!,overrides=getPartnerPersonaParameters(snapshot);validatePartnerPersonaProfile(profile);
+      return{partnerId:snapshot.partnerId,personaVersionId:snapshot.personaVersionId,definitionId:profile.definitionId,definitionVersion:profile.definitionVersion,parameters:Object.entries(profile.parameterDefinitions).map(([key,definition])=>{const dimension=profileParameterDimension(profile,key);return{key,...structuredClone(definition),value:structuredClone(profile.parameterValues[key]),fixed:snapshot.preferences.fixedPersona?.includes(dimension)??false,override:overrides[dimension]};})};
+    }}]:[]),
     {name:'list_partner_themes',description:'查看本任务伙伴个人阅读主题的简短目录；主题是跨书体会，目录不提供全文依据。只含任务快照内且当前来源仍有权使用的版本。',parameters:{type:'object',properties:{},additionalProperties:false},execute:async(raw,signal)=>{
       signal.throwIfAborted();object(raw,[],'个人主题目录参数');
       return{partnerId:options.partnerId,themes:available().map(t=>({id:t.id,themeId:t.themeId,title:t.title,summary:t.summary,revision:t.revision,...(t.retired?{retired:true}:{})}))};

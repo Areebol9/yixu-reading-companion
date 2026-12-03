@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react';
 
-export type IconName = 'book' | 'plus' | 'chevron' | 'arrow' | 'settings' | 'export' | 'spark' | 'chat' | 'close' | 'check' | 'heart' | 'flag' | 'quiet' | 'play' | 'pause' | 'clock' | 'history' | 'search' | 'folder' | 'leaf' | 'stop';
+export type IconName = 'book' | 'plus' | 'chevron' | 'arrow' | 'settings' | 'export' | 'spark' | 'chat' | 'close' | 'check' | 'heart' | 'flag' | 'chatting' | 'quiet' | 'play' | 'pause' | 'clock' | 'history' | 'search' | 'folder' | 'leaf' | 'stop';
 const paths: Record<IconName, React.ReactNode> = {
   book: <><path d="M12 6c-3-2-6-2-9-1v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Z"/><path d="M12 6v14"/></>,
   plus: <path d="M12 5v14M5 12h14"/>,
@@ -14,7 +14,8 @@ const paths: Record<IconName, React.ReactNode> = {
   check: <path d="m4 12 5 5L20 6"/>,
   heart: <path d="M20.2 5.8a5 5 0 0 0-7.1 0L12 7l-1.1-1.2a5 5 0 0 0-7.1 7.1L12 21l8.2-8.1a5 5 0 0 0 0-7.1Z"/>,
   flag: <><path d="M5 21V4c5-4 9 4 14 0v10c-5 4-9-4-14 0"/></>,
-  quiet: <><path d="m6 9 4-4v14l-4-4H3V9h3ZM15 9l6 6m0-6-6 6"/></>,
+  chatting: <><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H8l-5 2V11.5a9 9 0 0 1 18 0Z"/><path d="M8 10h8m-8 4h5"/></>,
+  quiet: <><path d="M9 3.5a9 9 0 0 1 12 8 8.4 8.4 0 0 1-1.1 4.2M16.9 18.7A8.4 8.4 0 0 1 12.5 20H8l-5 2V11.5c0-1.8.5-3.5 1.5-5"/><path d="m2.5 2.5 19 19"/></>,
   play: <path d="m8 4 12 8-12 8V4Z"/>,
   pause: <path d="M8 5v14M16 5v14"/>,
   clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,

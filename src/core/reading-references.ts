@@ -123,13 +123,13 @@ export class ReadingReferences {
       if(/^t[1-9][0-9]*$/.test(id))return id;
       const resolved=decode?this.resolve('memory',id):this.forward.memory.get(id);
       if(!resolved&&decode&&field!=='understanding')return id;
-      if(!resolved&&errors){errors.push(`workspace.${field}：引用${id}未在本轮提供`);return id;}
+      if(!resolved&&errors){errors.push(`workspace.${field}：引用${id}未在本轮提供`);return undefined;}
       if(!resolved)throw Error(decode?`工作台${field}须引用本轮已完整展开的mN或本次tN；tN为本次documents第N篇，完整理解正文写入documents.text，目录只用于回查`:'工作台认识编号未在本轮提供，请先取得完整认识；目录只用于回查');
       // Mapping supplies identity only. The publication plan checks full-body
       // authority, current version, partner and original-reading permissions.
       return resolved;
     };
-    return{...(value.understanding!==undefined?{understanding:reference(value.understanding,'understanding')}:{}),...(value.focus!==undefined?{focus:value.focus.map(id=>reference(id,'focus'))}:{}),...(value.working!==undefined?{working:value.working.map(id=>reference(id,'working'))}:{})};
+    return{...(value.understanding!==undefined?{understanding:reference(value.understanding,'understanding')}:{}),...(value.focus!==undefined?{focus:value.focus.map(id=>reference(id,'focus')).filter((id):id is string=>id!==undefined)}:{}),...(value.working!==undefined?{working:value.working.map(id=>reference(id,'working')).filter((id):id is string=>id!==undefined)}:{})};
   }
   private partnerMaintenance(reply:ReadingReply,decode:boolean):Pick<ReadingReply,'partnerMaintenance'|'partnerMaintenanceIssue'>{
     if(!reply.partnerMaintenance)return{};
@@ -164,7 +164,9 @@ export class ReadingReferences {
         const mergePreviousIds=thought.mergePreviousIds?.map(id=>{const resolved=this.resolve('memory',id);if(!resolved)throw Error('归并前驱尚未在本轮提供：'+id);return resolved;});
         const answersPartOf = thought.answersPartOf ? this.resolve('memory',thought.answersPartOf) : undefined;
         if (thought.answersPartOf && !answersPartOf) throw new Error('部分答案关联的疑问尚未提供，请先取得原疑问');
-        return { ...this.semantic(this.world(thought,true) as typeof thought,true),...(thought.organization?{organization:this.organization(thought.organization,true)}:{}),basis: this.basis(thought.basis, true,thought.documentOperation!==undefined), ...(updates ? { updates } : {}), ...(mergePreviousIds?{mergePreviousIds}:{}),...(thought.replacementIds?{replacementIds:thought.replacementIds.map(id=>/^t[1-9]\d*$/.test(id)?id:this.resolve('memory',id)??(()=>{throw Error('承接文档编号未提供：'+id);})())}:{}), ...(answersPartOf ? { answersPartOf } : {}) };
+        // A diagnostic candidate remains rejected. Do not leave the original
+        // unresolved label in a field consumed as an actual storage identity.
+        return { ...this.semantic(this.world(thought,true) as typeof thought,true),...(thought.organization?{organization:this.organization(thought.organization,true)}:{}),basis: this.basis(thought.basis, true,thought.documentOperation!==undefined), ...(thought.updates ? { updates } : {}), ...(mergePreviousIds?{mergePreviousIds}:{}),...(thought.replacementIds?{replacementIds:thought.replacementIds.map(id=>/^t[1-9]\d*$/.test(id)?id:this.resolve('memory',id)??(()=>{throw Error('承接文档编号未提供：'+id);})())}:{}), ...(answersPartOf ? { answersPartOf } : {}) };
       }),
       reinforce: reply.reinforce?.flatMap(id => { const target = this.resolve('memory', id); return target ? [target] : []; })
     };
@@ -226,10 +228,19 @@ export class ReadingReferences {
       if(data.readingBrief&&typeof data.readingBrief.id==='string')data.readingBrief={...data.readingBrief,id:this.expose('memory',data.readingBrief.id)};
       if (Array.isArray(data.chapterContext)) data.chapterContext = data.chapterContext.map((c: { memoryIds: string[] }) => ({ ...c, memoryIds: c.memoryIds.map(id => this.expose('memory', id)) }));
       if(Array.isArray(data.stageReadings))data.stageReadings=data.stageReadings.map((r:{memoryIds:string[]})=>({...r,memoryIds:r.memoryIds.map(id=>this.expose('memory',id))}));
-      for(const key of ['conversation','newConversation'])if(Array.isArray(data[key])){
-        const supplied=new Set<string>(data[key].map((c:{id:string})=>c.id));
-        for(const id of supplied)this.expose('chat',id);
-        data[key]=data[key].map((c:{id:string;replyTo?:string;paragraphCommentId?:string;sharedChatId?:string;bodyRefId?:string})=>{const item={...c,id:this.expose('chat',c.id)};for(const pointer of ['replyTo','paragraphCommentId','sharedChatId','bodyRefId'] as const){const id=c[pointer];if(id&&supplied.has(id))item[pointer]=this.expose('chat',id);}return item;});
+      for(const key of ['conversation','newConversation','paragraphComment']){
+        const rows=key==='paragraphComment'?(data[key]?[data[key]]:[]):data[key];
+        if(!Array.isArray(rows)||!rows.length)continue;
+        for(const row of rows)if(typeof row.id==='string')this.expose('chat',row.id);
+        const mapped=rows.map(row=>{
+          const item={...row,id:this.expose('chat',row.id)};
+          for(const pointer of ['replyTo','paragraphCommentId','sharedChatId','bodyRefId']){
+            const label=this.forward.chat.get(row[pointer]);
+            if(label)item[pointer]=label;else delete item[pointer];
+          }
+          return item;
+        });
+        data[key]=key==='paragraphComment'?mapped[0]:mapped;
       }
       if(Array.isArray(data.reviewSources))data.reviewSources=data.reviewSources.map((source:any)=>({...source,memoryIds:source.memoryIds.map((id:string)=>this.expose('memory',id))}));
       if(Array.isArray(data.views))data.views=data.views.map((view:any)=>({...view,...(Array.isArray(view.reviewedMemoryIds)?{reviewedMemoryIds:view.reviewedMemoryIds.map((id:string)=>this.expose('memory',id))}:{}),...(Array.isArray(view.adoptedMemoryIds)?{adoptedMemoryIds:view.adoptedMemoryIds.map((id:string)=>this.expose('memory',id))}:{})}));

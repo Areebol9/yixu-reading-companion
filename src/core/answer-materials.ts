@@ -14,7 +14,7 @@ export function answerScopeFor(question:string, explicit?:AnswerScope):AnswerSco
 export const answerPreparationPolicy='prepare_answer是可选的批量取材工具：可按当前问题选择相关方面及已给m/p，按需补查旧认识。材料足够时直接交流。它返回实际材料、版本关系和取得情况，不判断事实真假，也不规定表达结构。';
 export const prepareAnswerTool:ModelTool={
   name:'prepare_answer',
-  description:'为本题选择1至3方面的实际依据；复用已给m/p，需要时按query取回相关完整文档及真实后继。返回材料后自然回答，不写长期记忆。',
+  description:'按取材目的成组查阅已有认识和原文。已给的 m/p 可复用，query 可查找相关文档及后续版本。',
   parameters:{type:'object',properties:{aspects:{type:'array',minItems:1,maxItems:3,items:{type:'object',properties:{
     need:{type:'string',minLength:1,maxLength:160,description:'本题需要了解的一个具体方面；只写简短取材目的。'},
     memoryIds:{type:'array',maxItems:8,items:{type:'string',pattern:'^m[1-9][0-9]*$'},description:'本轮已提供或发现的文档编号；已取得全文可直接复用。'},

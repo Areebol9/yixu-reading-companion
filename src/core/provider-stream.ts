@@ -1,6 +1,10 @@
+import {ResponsesSseDecoder,responsesCompletion} from './openai-responses.ts';
 /** Private transport deltas. None of these carries publication authority. */
 export type ModelStreamDelta = {type:'text'|'reasoning';text:string} | {type:'tool-call';index:number;id?:string;name?:string;argumentsDelta:string};
 export type ModelStreamObserver = (delta:ModelStreamDelta)=>void;
+/** Transport metadata only; it never contains model prose or grants acceptance. */
+export type ModelTransportActivity={at:number;stage:string;state:'active'|'received'|'interrupted';startedAt?:number;dispatchAt?:number;headersAt?:number;firstByteAt?:number;lastByteAt?:number;endedAt?:number;receivedBytes:number;abortSource?:string};
+export type ModelTransportObserver=(activity:ModelTransportActivity)=>void;
 
 /** OpenAI-compatible SSE, decoded incrementally from actual HTTP bytes. The raw
  * UTF-8 carrier stays separate from its derived Chat Completions object. */
@@ -70,22 +74,22 @@ export class ProviderSseDecoder {
  * stored derived body. A partial SSE carrier cannot become a complete receipt. */
 export function parseProviderWireBody(rawBody:string):Record<string,any>{
   const trimmed=rawBody.replace(/^\uFEFF/u,'').trimStart();
-  if(trimmed.startsWith('{')||trimmed.startsWith('['))return JSON.parse(trimmed);
-  const decoder=new ProviderSseDecoder();decoder.push(new TextEncoder().encode(rawBody));return decoder.end();
+  if(trimmed.startsWith('{')||trimmed.startsWith('['))return responsesCompletion(JSON.parse(trimmed));
+  const decoder=/^event:\s*response\.|^data:\s*\{\s*"type"\s*:\s*"response\./mu.test(trimmed)?new ResponsesSseDecoder():new ProviderSseDecoder();decoder.push(new TextEncoder().encode(rawBody));return decoder.end();
 }
 
 /** Local NDJSON framing keeps transport deltas separate from the final, saved
  * gateway result. The final HTTP status is inside the terminal envelope. */
 export class LocalModelStreamDecoder {
   private readonly decoder=new TextDecoder('utf-8',{fatal:true});private pending='';private terminal?:{status:number;body:unknown};
-  constructor(private readonly observe?:ModelStreamObserver){}
+  constructor(private readonly observe?:ModelStreamObserver,private readonly activity?:ModelTransportObserver){}
   push(bytes:Uint8Array){this.lines(this.decoder.decode(bytes,{stream:true}));}
-  private lines(text:string){this.pending+=text;let index:number;while((index=this.pending.indexOf('\n'))>=0){const line=this.pending.slice(0,index);this.pending=this.pending.slice(index+1);if(!line.trim())continue;if(this.terminal)throw Error('本机流式终态后出现额外结果');const item=JSON.parse(line);if(item.type==='delta')this.observe?.(item.delta);else if(item.type==='result'&&Number.isInteger(item.status))this.terminal={status:item.status,body:item.body};else throw Error('本机流式响应格式无效');}}
+  private lines(text:string){this.pending+=text;let index:number;while((index=this.pending.indexOf('\n'))>=0){const line=this.pending.slice(0,index);this.pending=this.pending.slice(index+1);if(!line.trim())continue;if(this.terminal)throw Error('本机流式终态后出现额外结果');const item=JSON.parse(line);if(item.type==='delta')this.observe?.(item.delta);else if(item.type==='activity'&&item.activity&&Number.isFinite(item.activity.at)&&Number.isSafeInteger(item.activity.receivedBytes)&&item.activity.receivedBytes>=0)this.activity?.(item.activity);else if(item.type==='result'&&Number.isInteger(item.status))this.terminal={status:item.status,body:item.body};else throw Error('本机流式响应格式无效');}}
   end(){this.lines(this.decoder.decode());if(this.pending.trim()||!this.terminal)throw Error('本机流式结果尚未完整返回');return{ok:this.terminal.status>=200&&this.terminal.status<300,status:this.terminal.status,value:this.terminal.body};}
 }
 
-export async function readLocalModelResponse(response:Response,observe?:ModelStreamObserver):Promise<{ok:boolean;status:number;value:unknown}>{
+export async function readLocalModelResponse(response:Response,observe?:ModelStreamObserver,activity?:ModelTransportObserver):Promise<{ok:boolean;status:number;value:unknown}>{
   if(!response.headers.get('content-type')?.includes('application/x-ndjson'))return{ok:response.ok,status:response.status,value:await response.json()};
-  if(!response.body)throw Error('本机流式载体缺失');const decoder=new LocalModelStreamDecoder(observe),reader=response.body.getReader();
+  if(!response.body)throw Error('本机流式载体缺失');const decoder=new LocalModelStreamDecoder(observe,activity),reader=response.body.getReader();
   try{for(;;){const part=await reader.read();if(part.done)break;decoder.push(part.value);}return decoder.end();}finally{reader.releaseLock();}
 }

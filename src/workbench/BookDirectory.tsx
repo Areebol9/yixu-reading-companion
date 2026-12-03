@@ -101,7 +101,7 @@ export function BookDirectory({ book, position, search, onSelect, onClearSearch 
     setExpanded(previous=>{const next=new Set(previous);for(let at:number|undefined=index;at!==undefined;at=tree.parents[at])next.add(at);return next;});
   }
   return <nav className="chapter-list book-directory" aria-label={t("书籍目录")} ref={container}>
-    {!!volumes.length&&<div className="book-directory-volume-bar" ref={volumeBar}><span>{t("卷")}</span><select aria-label={t("选择目录卷")} value={selectedVolume} onChange={event=>browseVolume(Number(event.target.value))}>{selectedVolume<0&&<option value={-1}>{t("选择卷")}</option>}{volumes.map(index=><option key={entries[index].index} value={index}>{entries[index].title}</option>)}</select></div>}
+    {!!volumes.length&&<div className="book-directory-volume-bar" ref={volumeBar}><span>{t("卷")}</span><select aria-label={t("选择要查看的卷")} value={selectedVolume} onChange={event=>browseVolume(Number(event.target.value))}>{selectedVolume<0&&<option value={-1}>{t("选择卷")}</option>}{volumes.map(index=><option key={entries[index].index} value={index}>{entries[index].title}</option>)}</select></div>}
     {entries.map((entry, index) => {
       if(!visible.has(index))return null;
       const branch=tree.branches.has(index),opened=query?!searchCollapsed.has(index):expanded.has(index);
@@ -112,6 +112,6 @@ export function BookDirectory({ book, position, search, onSelect, onClearSearch 
         </button>
       </div>;
     })}
-    {!visible.size && <p className="side-empty">{query ? t("没有找到这个标题，试试其他关键词。") : t("这本书的目录还未整理，可在书籍信息中识别目录。")}</p>}
+    {!visible.size && <p className="side-empty">{query ? t("找不到匹配的章节标题，试试其他关键词。") : t("目录还没生成。打开「书籍信息」，在「目录」下重新识别。")}</p>}
   </nav>;
 }

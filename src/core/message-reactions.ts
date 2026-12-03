@@ -2,6 +2,7 @@ import type {Book,Chat,MessageEmojiReaction,State} from './types.ts';
 import {isEvidenceAllowed,memoryIsForgotten} from './context.ts';
 import {chatBelongsToPartner} from './discussion-recall.ts';
 import {paragraphCommentAllowed} from './paragraph-comments.ts';
+import {messageAllowsVisibleRanges,validReplyRange} from './chat-presentation.ts';
 
 export const localReaderActorId='local-reader';
 export type MessageReactionActor=Pick<MessageEmojiReaction,'actor'|'actorId'>;
@@ -53,9 +54,12 @@ export function applyMessageEmojiReaction(state:State,bookId:string,targetId:str
 }
 export function validateMessageEmojiReactions(state:State):void{
   for(const chat of state.chats){
+    if(chat.chatDisplay!==undefined&&(chat.role!=='assistant'||chat.presentation==='paragraph'||!['turn','long'].includes(chat.chatDisplay)))throw Error('伙伴消息显示方式无效');
     if(chat.presentationReceipt!==undefined){
       const receipt=chat.presentationReceipt;
-      if(!receipt||typeof receipt!=='object'||Array.isArray(receipt)||chat.role!=='assistant'||Object.keys(receipt).some(key=>!['notifiedAt','seenAt','clearedAt'].includes(key))||Object.values(receipt).some(value=>!Number.isSafeInteger(value)||value<0))throw Error('伙伴消息呈现记录无效');
+      if(!receipt||typeof receipt!=='object'||Array.isArray(receipt)||chat.role!=='assistant'||Object.keys(receipt).some(key=>!['notifiedAt','seenAt','clearedAt','visibleRanges'].includes(key)))throw Error('伙伴消息呈现记录无效');
+      const {visibleRanges,...times}=receipt;
+      if(Object.values(times).some(value=>!Number.isSafeInteger(value)||value<0)||visibleRanges!==undefined&&(!messageAllowsVisibleRanges(chat)||receipt.seenAt===undefined||!Array.isArray(visibleRanges)||!visibleRanges.length||visibleRanges.some((range,index)=>!range||Object.keys(range).some(key=>key!=='start'&&key!=='end')||!validReplyRange(chat.text,range)||index>0&&visibleRanges[index-1].end>=range.start)))throw Error('伙伴消息呈现记录无效');
     }
     if(chat.emojiReactions===undefined)continue;
     if(!Array.isArray(chat.emojiReactions))throw Error('消息表情回应无效');

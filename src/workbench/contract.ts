@@ -4,6 +4,7 @@ import type {ReadingObservationSaved,Range,ReadingRecoveryTarget,ReadingRecovery
 
 export type WorkbenchMode = 'offline' | 'live';
 export type WorkbenchDraft={text:string;parentId?:string;updatedAt:number};
+export type BulkNoticeAcknowledgements=Record<string,{running?:true;complete?:true;attention?:string}>;
 export type WorkbenchParagraphComment = CommandResult<'listParagraphComments'>['items'][number];
 export type ReplyRating = 'accurate' | 'resonant' | 'verify';
 export type WorkbenchPage = {
@@ -12,6 +13,7 @@ export type WorkbenchPage = {
   position: number; navigationRevision: number;
   firstReadingSection: boolean;
   previousChapterStart?: number; nextChapterStart?: number;
+  previousPageStart?:number;nextPageStart?:number;partialStart?:boolean;partialEnd?:boolean;
   authorized: boolean; prepared: boolean;
   coverage?: { allowedChars: number; preparedChars: number; missingChars: number; status: 'none' | 'partial' | 'complete' };
 };
@@ -40,6 +42,7 @@ export type ReplyTiming = {
 };
 export type WorkbenchSession = { id: string; mode: WorkbenchMode; title: string; createdAt: number; archivedAt?: number; storageLocation?: 'browser'|'host' };
 export type WorkbenchService = {
+  api?:'chat-completions'|'responses';
   id: string; name?: string; baseUrl: string; model: string; contextLimit: number;
   maxOutput?: number; hasKey: boolean; scope: 'shared' | 'workbench';
   effort?: import('../core/types.ts').ModelEffort;
@@ -50,6 +53,7 @@ export type WorkbenchService = {
 };
 export type WorkbenchSource = { id: string; title: string; description?: string; readThrough?: number; available?: boolean; historical?: boolean };
 export type WorkbenchSettings = {
+  api?:'chat-completions'|'responses';
   serviceId?: string;
   baseUrl: string; model: string; apiKey?: string; maxOutput: number;thinking?:import('../core/types.ts').Service['thinking'];temperature?:number|null;topP?:number|null;
   tokenLimit: number; contextLimit: number; effort: import('../core/types.ts').ModelEffort; pageChars: number;
@@ -61,10 +65,12 @@ export type AutoReadingEstimate={total:number;additional:number;margin:number;re
 /** Renderer transport bookkeeping only; never part of the saved reading archive. */
 export type WorkbenchClientOperation={id:string;epoch:string;command:string;role:'conversation'|'maintenance';bookId?:string;startedAt:number;state:'confirming'|'waiting'};
 export type WorkbenchSnapshot = { pageLoading?:boolean;
+  bulkPreparation?:ReturnType<typeof import('../core/bulk-preparation.ts').bulkPreparationProgress>;
+  bulkNoticeAcknowledgements?:BulkNoticeAcknowledgements;
   readingDelivery?:ReturnType<typeof import('./reading-delivery.ts').readingDelivery>;
   autoReading?:AutoReadingState;
   budget?:WorkbenchBudget;
-  streamingReplies?:{partnerId?:string;requestId:string;questionId:string;bookId:string;conversationId:string;paragraphCommentId?:string;text:string;state?:'generating'|'saving'|'incomplete'}[];
+  streamingReplies?:{partnerId?:string;requestId:string;questionId:string;bookId:string;conversationId:string;paragraphCommentId?:string;chatDisplay?:'turn'|'long';text:string;state?:'generating'|'saving'|'incomplete'}[];
   sessionId: string; mode: WorkbenchMode; sessions: WorkbenchSession[];
   app: ApplicationSnapshot; selectedBookId: string; book?: BookView; page?: WorkbenchPage;
   events: WorkbenchEvent[]; ratings: Record<string, WorkbenchRating>; timings: Record<string, ReplyTiming>;
@@ -74,6 +80,8 @@ export type WorkbenchSnapshot = { pageLoading?:boolean;
   selectedService?: WorkbenchService;
   hasKey: boolean; busyAction: boolean; error: string; notice: string;
   coreLabel: string; importedHistory?: string;
+  /** Effective mode for the current archive, including a paused or resumable session. */
+  readingQuiet?: boolean;
   following: boolean; modelReady: boolean; backgroundModelReady?: boolean;
   historicalSourcesLoaded?:boolean;
   sessionArchived?:boolean;
@@ -128,6 +136,12 @@ export interface WorkbenchClient {
   releaseReadingSource(producerId:string,sourceEpoch:string):Promise<boolean>;
   captureReadingSource(capture:WorkbenchSourceCapture):Promise<WorkbenchSourceReceipt>;
   preparePrevious(through: number, from?: number): Promise<void>;
+  estimateBulkPreparation(bookId:string,input:{ranges:Range[];concurrency?:number}):Promise<ReturnType<typeof import('../core/bulk-preparation.ts').bulkPreparationEstimate>>;
+  startBulkPreparation(bookId:string,input:{ranges:Range[];concurrency?:number}):Promise<{jobId:string}>;
+  pauseBulkPreparation(jobId:string):Promise<void>;
+  acknowledgeBulkPreparationNotice(jobId:string,phase:'running'|'complete'|'attention',attentionKey?:string):Promise<void>;
+  inspectBulkPreparation(jobId:string):Promise<unknown>;
+  resumeBulkPreparation(jobId:string):Promise<{jobId:string}>;
   refreshReadingViews(viewIds:string[]):Promise<void>;
   sendMessage(text: string, long?: boolean, conversationId?: string): Promise<void>;
   retryQuestion(chatId: string): Promise<void>;
@@ -146,8 +160,8 @@ export interface WorkbenchClient {
   renameConversation(id: string, title: string): Promise<void>;
   updatePartner(name: string, traits: string): Promise<void>;
   reconcileBookAnalysis(bookId:string):Promise<unknown>;
-  updatePartnerProfile(partnerId:string,profile:{personaTemplateId?:string;name?:string;preferences?:import('../core/types.ts').Partner['preferences'];avatar?:import('../core/types.ts').Partner['avatar']}):Promise<void>;
-  adoptPartnerPersona(partnerId:string,templateId:string):Promise<void>;
+  updatePartnerProfile(partnerId:string,profile:{personaTemplateId?:string;personaParameterValues?:Record<string,import('../core/types.ts').PartnerPersonaParameterValue>;name?:string;preferences?:import('../core/types.ts').Partner['preferences'];avatar?:import('../core/types.ts').Partner['avatar'];modelServiceId?:string;modelParameters?:import('../core/types.ts').ModelParameterPatch;moment?:import('../core/types.ts').PartnerMomentEdit}):Promise<void>;
+  adoptPartnerPersona(partnerId:string,templateId:string,templateVersion?:string):Promise<void>;
   createPartner(templateId:string):Promise<string>;
   selectPartner(partnerId:string):Promise<void>;
   setPartnerAvatar(partnerId:string,dataUrl:string):Promise<string>;
@@ -155,13 +169,14 @@ export interface WorkbenchClient {
   correctMemory(id: string, text: string): Promise<void>;
   forgetMemory(id: string): Promise<void>;
   markNote(note: string, chatId?: string): void;
-  setQuiet(value: boolean): Promise<void>;
+  setQuiet(value?:boolean): Promise<void>;
   pause(): Promise<void>;
   resume(): Promise<void>;
   stop(): Promise<void>;
   markReply(chatId: string, rating: ReplyRating, note?: string): void;
   markHelpful(chatId: string): void;
   recordVisible(chatId: string, start: number, end: number): boolean | Promise<boolean>;
+  recordStreamVisible(requestId:string,ranges:(import('../core/types.ts').Range&{text:string})[]):Promise<boolean>;
   updateSettings(settings: WorkbenchSettings): Promise<void>;
   setLanguage(language:'zh-CN'|'en', initializeDefaultPersona?:boolean):Promise<void>;
   useService(sourceId: string): Promise<WorkbenchService>;
@@ -187,7 +202,7 @@ export interface WorkbenchClient {
   setParagraphCommentLiked(bookId:string,commentId:string,liked:boolean):Promise<void>;
   setMessageEmojiReaction(bookId:string,targetId:string,emoji:string,active:boolean):Promise<void>;
   clearUnreadMessages(bookId:string,input:{partnerId:string;targetIds:string[]}):Promise<number>;
-  recordMessagePresentation(bookId:string,targetId:string,kind:'notified'|'seen'):Promise<boolean>;
+  recordMessagePresentation(bookId:string,targetId:string,kind:'notified'|'seen',ranges?:import('../core/types.ts').Range[]):Promise<boolean>;
   requestParagraphReply(bookId:string,commentId:string):Promise<void>;
   askAboutParagraphComment(bookId: string, commentId: string, text: string): Promise<void>;
   clearNotice(): void;
@@ -225,6 +240,12 @@ export const workbenchCommands = [
   "releaseReadingSource",
   "captureReadingSource",
   "preparePrevious",
+  "estimateBulkPreparation",
+  "startBulkPreparation",
+  "pauseBulkPreparation",
+  "acknowledgeBulkPreparationNotice",
+  "inspectBulkPreparation",
+  "resumeBulkPreparation",
   "refreshReadingViews",
   "sendMessage",
   "retryQuestion",
@@ -252,6 +273,7 @@ export const workbenchCommands = [
   "markReply",
   "markHelpful",
   "recordVisible",
+  "recordStreamVisible",
   "updateSettings",
   "setLanguage",
   "useService",

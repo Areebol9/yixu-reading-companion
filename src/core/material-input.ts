@@ -49,64 +49,52 @@ export function decodeMaterialInput(text:string):unknown[]{
 
 type InputObject=Record<string,unknown>;
 const object=(value:unknown):value is InputObject=>!!value&&typeof value==='object'&&!Array.isArray(value);
-type DialoguePacket={key:number;scene:InputObject[];parts:{role:string;value:unknown;content:string}[]};
 
-/** Recognize only host-owned structured scene packets; prose and unknown
- * carriers are never interpreted as instructions or silently discarded. */
-function dialoguePacket(key:number,text:string):DialoguePacket|undefined{
-  const values=decodeMaterialInput(text),parts:DialoguePacket['parts']=[];
-  for(const value of values){
-    if(object(value)&&value.format==='yixu-task-input-v1'){
-      if(!Array.isArray(value.parts))return;
-      for(const part of value.parts){if(!object(part)||typeof part.role!=='string'||typeof part.content!=='string')return;const decoded=decodeMaterialInput(part.content);if(decoded.length!==1)return;parts.push({role:part.role,value:decoded[0],content:part.content});}
-    }else parts.push({role:'user',value,content:JSON.stringify(value)});
-  }
-  const scene=parts.flatMap(part=>{const value=part.value;return part.role==='user'&&object(value)&&value.task==='scene'&&object(value.event)&&typeof value.userText==='string'&&['conversation','original','previous','memories','views'].every(key=>Array.isArray(value[key]))?[value]:[];});
-  return scene.length?{key,scene,parts}:undefined;
-}
-
-/** One transient linear pass over completed host packets. Dialogue bodies are
- * copied exactly, including reference targets; no summary or new read is made. */
-export function projectCompletedConversationInputs(inputs:readonly {key:number;text:string}[]):Map<number,string>{
-  const packets=inputs.flatMap(input=>{const packet=dialoguePacket(input.key,input.text);return packet?[packet]:[];}),bodies=new Map<string,string>(),conflicts=new Set<string>();
-  const remember=(value:unknown)=>{if(!object(value)||typeof value.id!=='string'||typeof value.text!=='string')return;const previous=bodies.get(value.id);if(previous!==undefined&&previous!==value.text)conflicts.add(value.id);else bodies.set(value.id,value.text);};
-  for(const packet of packets)for(const part of packet.parts){if(!object(part.value))continue;const value=part.value;if(Array.isArray(value.conversation))for(const chat of value.conversation)remember(chat);remember(value.paragraphComment);}
-  const result=new Map<number,string>();
-  for(const packet of packets){
-    const conversation:InputObject[]=[],userMessages:InputObject[]=[],paragraphComments:unknown[]=[],checkpoints:unknown[]=[],retainedParts:{role:string;content:string}[]=[],materials:InputObject[]=[];
-    const conversationKeys=new Set<string>(),userTexts=new Set<string>(),userIds=new Set<string>(),pendingUsers:{text:string;id?:string}[]=[],ownUserParts=new Map<string,InputObject>(),sceneParts=new Set(packet.scene);
-    let safe=true;for(const part of packet.parts)if(part.role==='user'&&object(part.value)&&typeof part.value.userText==='string'&&typeof part.value.userChatId==='string')ownUserParts.set(part.value.userText,part.value);
-    for(const scene of packet.scene){
-      for(const raw of scene.conversation as unknown[]){
-        if(!object(raw)||typeof raw.id!=='string'||!['user','assistant'].includes(String(raw.role))){safe=false;break;}
-        let chat={...raw};if(typeof chat.text!=='string'&&typeof chat.bodyRefId==='string'){const text=conflicts.has(chat.bodyRefId)?undefined:bodies.get(chat.bodyRefId);if(text===undefined){safe=false;break;}const{bodyRefId,...identity}=chat;chat={...identity,text,originalBodyRefId:bodyRefId};}
-        if(typeof chat.text!=='string'){safe=false;break;}
-        // A resolved alias retains its historical relationship as metadata,
-        // while its exact body no longer depends on another surface node.
-        const key=JSON.stringify([chat.id,chat.role,chat.text]);if(!conversationKeys.has(key)){conversationKeys.add(key);conversation.push(chat);if(chat.role==='user'){userTexts.add(chat.text);userIds.add(JSON.stringify([chat.id,chat.text]));}}
+/** Duplicate uses keep references to the byte-exact body actually supplied in
+ * this request. Only structured host input is changed. Native replay, tool
+ * outputs and arbitrary prose use their original carriers. */
+export function projectCurrentMaterialInputs<T extends MaterialInputPart>(parts:readonly T[]):T[]{
+  const parsed=parts.map(part=>{
+    if(part.role!=='user')return;
+    try{const value:unknown=JSON.parse(part.content);return object(value)?value:undefined;}catch{return;}
+  });
+  const changed=new Set<InputObject>(),bodies=new Map<string,Set<string>>(),originals=new Set<string>();
+  const conversationParts=parsed.filter((part):part is InputObject=>!!part&&part.task==='conversation'&&typeof part.userChatId==='string'&&typeof part.userText==='string');
+  for(const packet of parsed){
+    if(!packet)continue;
+    const reference=(row:unknown,kind:string)=>{
+      if(!object(row)||typeof row.id!=='string'||typeof row.text!=='string'||row.navigationOnly===true||row.bodyFormat==='preview')return;
+      // An invitation can refer to the reader's own saved paragraph comment.
+      // Preserve its anchor here and let the actual, final reader turn speak.
+      if(kind==='chat'&&row.role==='user'&&conversationParts.some(turn=>turn.userChatId===row.id&&turn.userText===row.text)){
+        delete row.text;row.bodyRefId=row.id;changed.add(packet);return;
       }
-      const fields=(values:unknown,keys:readonly string[])=>Array.isArray(values)?values.filter(object).map(value=>Object.fromEntries(keys.filter(key=>value[key]!==undefined).map(key=>[key,value[key]]))):[];
-      materials.push({...(typeof scene.book==='string'?{book:scene.book}:{}),...(object(scene.sceneRange)?{sceneRange:scene.sceneRange}:{}),originalRanges:fields(scene.original,['start','end']),previousRanges:fields(scene.previous,['start','end']),memories:fields(scene.memories,['id','bodyHash','bodyChars']),views:fields(scene.views,['id','kind','key']),...(object(scene.recentOriginalWindow)&&Array.isArray(scene.recentOriginalWindow.previouslyProvided)?{passageReferences:scene.recentOriginalWindow.previouslyProvided}:{})});
-      const text=scene.userText as string,identity=ownUserParts.get(text),id=typeof identity?.userChatId==='string'&&identity.userChatId?identity.userChatId:undefined;
-      if(text)pendingUsers.push({text,...(id?{id}:{})});
+      const version=kind==='chat'?row.role:row.version??row.bodyHash;
+      if(typeof version!=='string')return;
+      const key=JSON.stringify([kind,row.id,version]),seen=bodies.get(key)??new Set<string>();
+      if(seen.has(row.text)){delete row.text;row.bodyRefId=row.id;changed.add(packet);}
+      else{seen.add(row.text);bodies.set(key,seen);}
+    };
+    for(const [field,kind]of [['conversation','chat'],['newConversation','chat'],['memories','memory'],['views','view']]){
+      const rows=packet[field];if(Array.isArray(rows))for(const row of rows)reference(row,kind);
     }
-    if(!safe)continue;
-    for(const part of packet.parts){
-      const value=part.value;if(sceneParts.has(value as InputObject))continue;
-      if(part.role==='user'&&object(value)){
-        if(typeof value.userText==='string'&&typeof value.userChatId==='string'){
-          const text=value.userText,id=value.userChatId||undefined;
-          if(text)pendingUsers.push({text,...(id?{id}:{})});
-          continue;
-        }
-        if(value.webToolsAvailable!==undefined&&typeof value.requireActualSearch==='boolean'&&typeof value.requirePageRead==='boolean'&&Object.keys(value).every(key=>['webToolsAvailable','requireActualSearch','requirePageRead','instruction'].includes(key)))continue;
-        if(value.paragraphComment!==undefined&&Object.keys(value).every(key=>['paragraphComment','instruction'].includes(key))){let comment=value.paragraphComment;if(object(comment)&&typeof comment.text!=='string'&&typeof comment.bodyRefId==='string'){const text=conflicts.has(comment.bodyRefId)?undefined:bodies.get(comment.bodyRefId);if(text===undefined){safe=false;break;}const{bodyRefId,...identity}=comment;comment={...identity,text,originalBodyRefId:bodyRefId};}paragraphComments.push(comment);continue;}
-        if(value.previousConversationCheckpoint!==undefined&&Object.keys(value).every(key=>['previousConversationCheckpoint','instruction'].includes(key))){checkpoints.push(value.previousConversationCheckpoint);continue;}
-      }
-      retainedParts.push({role:part.role,content:part.content});
+    reference(packet.paragraphComment,'chat');
+    for(const field of ['original','previous']){
+      const rows=packet[field];
+      if(!Array.isArray(rows))continue;
+      const unique=rows.filter(row=>{
+        if(!object(row)||typeof row.text!=='string'||typeof row.start!=='number'||typeof row.end!=='number')return true;
+        const key=JSON.stringify(row);
+        if(originals.has(key)){changed.add(packet);return false;}
+        originals.add(key);return true;
+      });
+      if(unique.length!==rows.length)packet[field]=unique;
     }
-    const distinctUsers=new Set<string>();for(const {id,text}of pendingUsers){const key=JSON.stringify([id??null,text]);if((id?userIds.has(JSON.stringify([id,text])):userTexts.has(text))||distinctUsers.has(key))continue;distinctUsers.add(key);userMessages.push({...(id?{id}:{}),role:'user',text});}
-    if(safe)result.set(packet.key,JSON.stringify({format:'yixu-dialogue-history-v1',conversation,...(userMessages.length?{userMessages}:{}),...(paragraphComments.length?{paragraphComments}:{}),...(checkpoints.length?{previousConversationCheckpoints:checkpoints}:{}),materials,...(retainedParts.length?{retainedParts}:{}),materialBodies:'原任务资料已退出当前输入；原事件及取回身份保留，元数据不表示当前已提供正文。'}));
+    if(packet.task==='scene'&&typeof packet.userText==='string'&&packet.userText&&conversationParts.length===1&&conversationParts[0].userText===packet.userText){
+      packet.userMessageId=conversationParts[0].userChatId;
+      delete packet.userText;
+      changed.add(packet);
+    }
   }
-  return result;
+  return parts.map((part,index)=>{const packet=parsed[index];return packet&&changed.has(packet)?{...part,content:JSON.stringify(packet)}:part;});
 }

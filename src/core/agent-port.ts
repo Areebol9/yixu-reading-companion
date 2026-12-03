@@ -2,7 +2,7 @@ import type { AgentModelReply, ModelMessage, ModelTool, Service, ModelOutcome } 
 import type {MaterialExposureReceipt} from './material-projection.ts';
 
 export type AgentSessionSnapshot = { header: unknown; events: unknown[] };
-export type NativeCallLink={agentCallId:string;ordinal:number;boundarySeq:number;resultSeq?:number;requestId?:string;purpose?:string;taskExecutionId?:string;notDispatched?:true;terminalNoResult?:true};
+export type NativeCallLink={agentCallId:string;ordinal:number;boundarySeq:number;resultSeq?:number;requestId?:string;purpose?:string;taskExecutionId?:string;notDispatched?:true;notDispatchedEvidence?:{kind:'core-admission-rejected';at:number;snapshotHash?:string};terminalNoResult?:true};
 export type NativeFeedbackLink={requestId:string;messageId:string};
 /** Official JSONL writes the optional root delegation depth as 0. All other
  * metadata remains exact; property ordering is not an identity field. */
@@ -21,7 +21,9 @@ export type AgentSessionStore = {
   loadNative?():Promise<NativeSessionReference|undefined>;
   saveNative?(reference:NativeSessionReference):Promise<void>;
 };
-export type AgentSessionRecovery = { requestId: string; agentCallId?: string; response: AgentModelReply; outcome?: Exclude<ModelOutcome, { kind: 'settlement-pending' }> };
+export type AgentSessionRecovery = { requestId: string; agentCallId?: string;
+  /** Legacy private choice, identified by its original usage row. Preserve its receipt only. */
+  preparationTool?:string; response: AgentModelReply; outcome?: Exclude<ModelOutcome, { kind: 'settlement-pending' }> };
 export type AgentRecoveryAuthorization = { kind: 'explicit-resume' | 'program-repair'; id: string };
 export type AgentRunSession = { id: string; mode: 'create' | 'resume' | 'bootstrap'; store: AgentSessionStore; recovery?: AgentSessionRecovery; instruction?: string;
   /** Physical DSH context can outlive this independent domain execution. */
@@ -46,10 +48,10 @@ export type AgentRequestContext = { agentSessionId: string; agentCallId: string;
 };
 export type AgentOperation = { agentSessionId: string; agentCallId: string;taskExecutionId?:string;nativeSessionId?:string; requestId?: string; toolCallId?: string; key: string };
 export type AgentRuntimeContext = { name: string; text: string; required?: boolean };
-export type AgentTask={id:string;role:'companion'|'maintenance'|'review'|'preparation';presetId:string};
+export type AgentTask={id:string;role:'companion'|'maintenance'|'review'|'preparation';presetId:string;bulkPreparation?:true};
 export type AgentDelegatedResult={conclusion:string;resultRef:string;ranges?:{start:number;end:number}[];sourceRefs?:{kind:string;id:string;version?:string}[]};
 export type AgentDelegationDependency={childSessionId:string;resultRef:string};
-export type AgentDelegationRecord={parentSessionId:string;operationKey:string;prompt:string;label:string;delivery:'caller'|'parent';context?:'fresh'|'inherit-completed';presetId?:string;inheritedPresetId?:string;dependencies?:AgentDelegationDependency[];authority:{ranges:{start:number;end:number}[]};authorizedService?:Pick<Service,'id'|'baseUrl'|'model'|'effort'|'contextLimit'|'maxOutput'|'thinking'>;acceptedMessageId?:string;status:'prepared'|'accepted'|'result-received'|'complete'|'failed'|'unknown';resultRef?:string;stopReason?:string};
+export type AgentDelegationRecord={parentSessionId:string;operationKey:string;prompt:string;label:string;delivery:'caller'|'parent';context?:'fresh'|'inherit-completed';presetId?:string;inheritedPresetId?:string;dependencies?:AgentDelegationDependency[];authority:{ranges:{start:number;end:number}[]};authorizedService?:Pick<Service,'api'|'id'|'baseUrl'|'model'|'effort'|'contextLimit'|'maxOutput'|'thinking'>;acceptedMessageId?:string;status:'prepared'|'accepted'|'result-received'|'complete'|'failed'|'unknown';resultRef?:string;stopReason?:string};
 export type AgentDelegationRequest={operation:AgentOperation;itemKey?:string;parentSessionId:string;childSessionId:string;prompt:string;label:string;delivery:'caller'|'parent';context?:'fresh'|'inherit-completed';presetId?:string;inheritedPresetId?:string;dependencies?:AgentDelegationDependency[]};
 export type AgentDelegationPort={
   authorizeInheritance?(input:{operation:AgentOperation;parentSessionId:string;eventCount:number}):Promise<void>;
@@ -83,7 +85,7 @@ export type AgentReadTool = {
   prepare(args: unknown, signal: AbortSignal): Promise<unknown>;
   apply(candidate: unknown, signal: AbortSignal): Promise<unknown>;
 };
-export type AgentTool = ModelTool & { execute(args: unknown, signal: AbortSignal): Promise<unknown>; read?: AgentReadTool };
+export type AgentTool = ModelTool & { execute(args: unknown, signal: AbortSignal, operation?:AgentOperation): Promise<unknown>; read?: AgentReadTool };
 export type AgentRunRequest<T> = AgentModelRequest & {
   /** Stable domain progress only: acquired versions, accepted results and write heads.
    * Exclude rejected candidates, requests, clocks, reasoning, repeated reads and planning-only state. */

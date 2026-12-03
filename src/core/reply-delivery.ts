@@ -4,7 +4,7 @@ import type {Book,Chat,ReadingReply,State} from './types.ts';
 
 // Reuse the existing product notice; no model text is cut mid-claim or sentence.
 export const expansionNotice='这部分值得展开讨论。可以进入详细讨论继续。';
-export type ReplyStyle={targetChars:number;visibleLimit:number;expanded:boolean;quiet:boolean};
+export type ReplyStyle={expanded:boolean;quiet:boolean;targetChars?:number;visibleLimit?:number};
 
 export function explicitExpansion(text:string):boolean{
   const line=text.trim().split('\n')[0];
@@ -24,7 +24,7 @@ export function latestExpansionOffer(state:State,book:Book,sessionId:string):Cha
 export function acceptsExpansion(text:string):boolean{return /^(?:好(?:的|啊)?|可以|行|是的|展开(?:吧)?|继续(?:吧)?)[。！!\s]*$/u.test(text.trim());}
 
 export function replyStyle(_state:State,_source:'reading'|'conversation'|'closing',_text:string,expanded:boolean,quiet:boolean):ReplyStyle{
-  return{targetChars:quiet?0:20000,visibleLimit:quiet?0:20000,expanded,quiet};
+  return{expanded,quiet};
 }
 
 export function presentReply(result:Pick<ReadingReply,'reply'|'wantsLong'>,style:ReplyStyle,pendingOffer=false):{text:string;offer:boolean;replaced:boolean}|undefined{

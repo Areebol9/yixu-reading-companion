@@ -8,7 +8,7 @@ import {workbenchCommands} from '../src/workbench/contract.ts';
 
 const uuid=value=>typeof value==='string'&&/^[0-9a-f-]{36}$/i.test(value);
 const operationId=value=>typeof value==='string'&&/^[a-z0-9-]{8,100}$/i.test(value);
-const sourceCommands=new Set(['recordReadingPosition','provideToCurrent','startReading','startFollowing','followVisible','setSourceVisible','registerReadingSource','captureReadingSource','confirmParagraphRead','recordVisible','startAutoReading','advanceAutoReading']);
+const sourceCommands=new Set(['recordReadingPosition','provideToCurrent','startReading','startFollowing','followVisible','setSourceVisible','registerReadingSource','captureReadingSource','confirmParagraphRead','recordVisible','recordStreamVisible','recordMessagePresentation','startAutoReading','advanceAutoReading']);
 class AgentControlError extends Error {constructor(message,status=409,details={}){super(message);this.status=status;this.details=details;}}
 const json=(response,status,value)=>{if(response.destroyed)return;response.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});response.end(JSON.stringify(value));};
 const publicConnection=value=>({archiveId:value.archiveId,epoch:value.epoch,pid:value.pid});
@@ -111,7 +111,15 @@ export async function startClientAgentControl({dataRoot,coordinator,pageOrigin,n
     const abort=new AbortController();request.once('aborted',()=>abort.abort());
     const result=await fetch(target,{method:'POST',headers:{Authorization:'Bearer '+connection.token,'Content-Type':'application/octet-stream'},body:request,duplex:'half',signal:abort.signal});
     const value=await result.json();if(!result.ok)return json(response,result.status,value);
-    if(value.connectArchiveId){const next=validateConnection(await coordinator({action:'connect',archiveId:value.connectArchiveId},pageOrigin));await synchronizeArchive(next);}
+    if(value.connectArchiveId){
+     try{
+      const next=validateConnection(await coordinator({action:'connect',archiveId:value.connectArchiveId},pageOrigin));
+      await synchronizeArchive(next);
+     }catch(error){
+      throw new AgentControlError('备份已保存为新存档。暂时打不开这份存档，请关闭并重新打开客户端，从阅读存档中选择它。',409,
+       {...value,dispatch:'complete',connectionError:errorText(error)});
+     }
+    }
     return json(response,result.status,value);
    }
    if(request.method==='GET'&&url.pathname.startsWith('/api/desktop-agent/download/')){

@@ -1,4 +1,5 @@
 .markdown-message{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:inherit}
+.paragraph-note .markdown-message{line-height:1.5}
 .markdown-message p{margin:0 0 .75em;white-space:pre-wrap}
 .markdown-message>:first-child{margin-top:0}.markdown-message>:last-child{margin-bottom:0}
 .markdown-message strong{font-weight:650}.markdown-message em{font-style:italic}

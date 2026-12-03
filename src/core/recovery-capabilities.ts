@@ -1,6 +1,6 @@
 import {bookVersionAllowsRange,bookVersionPrefixLength} from './book-versions.ts';
 import {chatBelongsToPartner} from './discussion-recall.ts';
-import {consumedCompanionReadingReceipt} from './companion-receipts.ts';
+import {consumedCompanionReadingReceipt,readingReceiptCandidate} from './companion-receipts.ts';
 import {ordinaryReadingTask,consumedMaintenanceAncestors} from './terminated-reading-continuation.ts';
 import {isSettledReadingLength,READING_LENGTH_NO_PROGRESS,READING_SUBMISSION_NO_PROGRESS} from './maintenance-recovery.ts';
 import {maintenanceTaskCommitted,validateMaintenanceDispatchHeaders} from './maintenance-dispatch.ts';
@@ -65,7 +65,30 @@ export function lookupReadingRecovery(state:State,target:ReadingRecoveryTarget):
 }
 
 const uncertain=(usage:Usage|undefined)=>usage?.status==='unknown'||usage?.status==='reserved'||usage?.modelOutcome?.kind==='settlement-pending';
+/** A saved new question cannot take the native context from an unfinished
+ * earlier question. This is a dependency, not a failed model response. */
+export function questionConversationWait(state:State,question:Chat,inFlightRequestIds:ReadonlySet<string>=new Set()):{taskId:string;reason:string}|undefined{
+  if(question.memoryAllowed===false||question.futureGrant)return;
+  const conversation=state.conversations.find(value=>value.id===question.sessionId),nativeId=conversation?.context?.nativeSessionId;if(!nativeId)return;
+  const ownKey=JSON.stringify(['question',question.id,'main']);
+  const previous=(state.agentSessions??[]).find(record=>record.status==='open'&&record.bookId===question.bookId&&record.partnerId===state.partnerId&&record.taskKey!==ownKey&&(record.nativeSessionId??record.native?.sessionId??record.id)===nativeId);
+  if(!previous)return;
+  const calls=state.usage.filter(usage=>usage.agentSessionId===previous.id),active=calls.some(usage=>inFlightRequestIds.has(usage.id)||usage.status==='reserved');
+  return{taskId:previous.id,reason:active?'正在等待前一条回应完成，当前问题已保存':'前一条回应需要先处理，当前问题已保存；请先接续前一条回应'};
+}
 const complete=(usage:Usage|undefined)=>usage?.status==='complete'&&usage.dispatchState==='response-received'&&usage.modelOutcome?.kind!=='settlement-pending';
+function queryRawFinal(checkpoint:QueryCheckpoint|undefined,usage:Usage|undefined):boolean{
+  if(!checkpoint||!usage||usage.preparationTool||!complete(usage)||usage.modelOutcome||!usage.agentResponse||!checkpoint.usageIds.includes(usage.id))return false;
+  const response=usage.agentResponse.material?.response,names=response&&'toolCalls'in response?response.toolCalls.map(call=>call.function.name):usage.modelTools;
+  if(names?.length)return names.filter(name=>name==='submit_reading').length===1&&names.every(name=>['submit_reading','react_to_message'].includes(name));
+  return !!response&&(!('toolCalls'in response)||response.finish==='stop')&&!!response.content.trim();
+}
+function queryReactionsPending(checkpoint:QueryCheckpoint|undefined,usage:Usage|undefined):boolean{
+  if(!queryRawFinal(checkpoint,usage))return false;
+  const response=usage!.agentResponse!.material?.response,calls=response&&'toolCalls'in response?response.toolCalls.filter(call=>call.function.name==='react_to_message'):undefined;
+  const receipts=checkpoint!.messageEmojiReactionReceipts??[];
+  return calls?calls.some(call=>!receipts.some(receipt=>receipt.operation?.requestId===usage!.id&&receipt.operation.toolCallId===call.id)):(usage!.modelTools?.filter(name=>name==='react_to_message').length??0)>receipts.filter(receipt=>receipt.operation?.requestId===usage!.id).length;
+}
 const versionAllows=(book:Book|undefined,version:string,ranges:readonly Range[])=>!!book&&bookVersionPrefixLength(book,version)!==undefined&&ranges.every(range=>bookVersionAllowsRange(book,version,range));
 const carrierAllows=(book:Book|undefined,carrier:ReadingDraft|CompanionReadingReceipt|QueryCheckpoint|undefined)=>!carrier||versionAllows(book,carrier.version,'request'in carrier?carrier.request.ranges:'ranges'in carrier?carrier.ranges:carrier.material?.ranges??[])&&(carrier.material?.refs??[]).every(range=>range.bookId===book?.id&&bookVersionAllowsRange(book!,range.version,range));
 const isSceneRead=(state:State,id:string)=>state.readings?.some(record=>record.draftId===id||record.supersededReceiptIds?.includes(id));
@@ -79,6 +102,15 @@ function rawSceneSessionOwnsCall(usage:Usage,record:AgentSessionRecord|undefined
   if(record.native){const calls=record.native.calls.filter(call=>call.agentCallId===usage.agentCallId);return calls.length===1&&!calls[0].notDispatched&&(!calls[0].requestId||calls[0].requestId===usage.id);}
   const events=record.material?.snapshot.events as {type?:string;data?:{agentCallId?:string;requestId?:string}}[]|undefined;
   return !!events&&events.filter(event=>event.type==='yixu/model-request'&&event.data?.agentCallId===usage.agentCallId).length===1&&!events.some(event=>event.type==='yixu/model-response'&&event.data?.agentCallId===usage.agentCallId&&event.data?.requestId!==usage.id);
+}
+/** A transport reply may only request material. It is not a local final result. */
+function rawSceneFinal(usage:Usage,record:AgentSessionRecord|undefined):boolean{
+  if(usage.preparationTool)return false;
+  const response=usage.agentResponse?.material?.response;
+  if(response){const candidate=readingReceiptCandidate(response,true);return !!candidate&&candidate.format!=='submit';}
+  // Cold bodies are loaded by the executor; only the exact terminal tool shape
+  // can advertise local application before that read.
+  return !!usage.agentResponse?.materialRef&&!!record&&!!usage.modelTools?.length&&usage.modelTools.filter(name=>name==='finish_reading').length===1&&usage.modelTools.every(name=>['finish_reading','react_to_reading'].includes(name));
 }
 /** A cold raw response can precede candidate registration. Its saved tool names
  * identify the final turn; immutable bodies and acceptance are checked on use. */
@@ -124,6 +156,7 @@ export function decideReadingRecovery(state:State,target:ReadingRecoveryTarget,o
   const blocked=(reason:string)=>decision('user','none',reason);
   const settlement=(reason:string,action?:ReadingRecoveryCapability['action'],automatic=false,completed=false):ReadingRecoveryDecision=>({...decision('settlement',action?'receipt':'none',reason,action,automatic),responsibility:completed?'settlement':'unfinished'});
   const running=()=>decision('condition','none',options.automaticRunning?'正在自动处理原任务，完成后会更新结果':'原任务仍由当前执行者处理',undefined,!!options.automaticRunning,'running');
+  const fees=(reason:string)=>options.running||usage&&options.inFlightRequestIds?.has(usage.id)?running():settlement(reason,options.receiptReader&&usage&&usage.status!=='reserved'?(target.kind==='question'?'recover-question':target.kind==='scene'?'recover-scene':'resume-maintenance'):undefined,false,true);
   const allowContinue=(bookId:string)=>options.modelDispatchAllowed===true&&options.sessionActive===true&&options.activeBookId===bookId&&!options.paused&&!options.closing;
   const rawTask=usage?.requestKey?ordinaryReadingTask(usage.requestKey):undefined;
   const material=draft?.material??receipt?.material??checkpoint?.material??usage?.maintenanceDispatch?.material?.material??agentSession?.material?.material;
@@ -135,20 +168,24 @@ export function decideReadingRecovery(state:State,target:ReadingRecoveryTarget,o
     if(usage&&usage.questionId!==target.questionId)return blocked('原请求不属于这个问题');
     if(question&&!chatBelongsToPartner(state,question)||checkpoint&&checkpoint.partnerId!==state.partnerId)return blocked('原问题不属于当前伙伴');
     const closed=checkpoint?.status==='consumed'||question?.delivery==='answered'||!!question&&state.chats.some(chat=>chat.role==='assistant'&&chat.replyTo===question.id&&!chat.excluded&&!chat.outdatedBy&&!chat.replacedBy);
-    if(closed)return uncertain(usage)?settlement('原问题已保存；这次原调用的费用仍待核实',undefined,false,true):history('原问题已经保存完整回应');
-    if(!question)return uncertain(usage)?settlement('原问题已退出，原调用与费用记录仍保留',undefined,false,true):history('原问题已退出当前任务');
+    if(closed)return uncertain(usage)?fees('原问题已保存；只核验这次原调用费用，不改动已有回应'):queryReactionsPending(checkpoint,usage)?decision('local','local-result','原回答已保存；仅按原回执补存尚未执行的消息反应','retry-question',true):history('原问题已经保存完整回应');
+    if(!question)return uncertain(usage)?fees('原问题已退出；只核验这次原调用费用，原任务保持结束'):history('原问题已退出当前任务');
     if(options.closing)return blocked('正在等待回复并保存阅读记录');
     if(options.running||usage&&options.inFlightRequestIds?.has(usage.id))return running();
     if(target.requestId&&lookupReadingRecovery(state,{kind:'question',questionId:target.questionId}).usage?.id!==target.requestId)return uncertain(usage)?settlement('这次历史调用只核验自己的原回执，不替换当前问题候选',options.receiptReader&&usage?.status!=='reserved'?'recover-question':undefined,false,true):history('这次历史调用不再拥有当前问题的候选');
     if(!book||!carrierAllows(book,checkpoint)||question.evidence.some(range=>range.bookId!==book.id||!bookVersionAllowsRange(book,range.version,range)))return blocked('原问题的身份或正文版本不适用当前接续');
     const otherUnresolved=state.usage.some(value=>value.id!==usage?.id&&value.questionId===target.questionId&&uncertain(value)&&value.dispatchState!=='not-dispatched'&&!savedProviderNoResult(state,value));
     if(otherUnresolved&&(!uncertain(usage)||usage&&savedProviderNoResult(state,usage)))return settlement('原问题仍有另一笔未定调用，核清前不能新增派发');
+    const wait=questionConversationWait(state,question,options.inFlightRequestIds);
+    if(wait&&!uncertain(usage)&&(!checkpoint||!['received','ready'].includes(checkpoint.status)||!!checkpoint.blockedReason&&checkpoint.locallyRejectedUsageId===usage?.id))return decision('condition','none',wait.reason);
     if(usage&&(usage.dispatchState==='not-dispatched'&&usage.status!=='reserved'||savedProviderNoResult(state,usage))){
       if(state.usage.some(value=>value.id!==usage.id&&value.questionId===target.questionId&&uncertain(value)&&value.dispatchState!=='not-dispatched'&&!savedProviderNoResult(state,value)))return settlement('原问题仍有另一笔未定调用，核清前不能新增派发');
       if((!checkpoint||checkpoint.status==='acquired')&&!question.excluded&&!question.outdatedBy&&!question.replacedBy&&!question.futureGrant&&isEvidenceAllowed(book,question.evidence)&&materialPermitted())return decision('user','continue','沿已保存的未派发或提供方终止证据核验后继续原问题','retry-question');
     }
     if(uncertain(usage))return settlement('核验原调用回执；结果或结算未确定时不重发',options.receiptReader&&usage?.status!=='reserved'?'recover-question':undefined,nativeReceived(state,usage)&&!!options.receiptReader);
     if(question.excluded||question.outdatedBy||question.replacedBy||question.futureGrant||!isEvidenceAllowed(book,question.evidence)||!materialPermitted())return blocked('原问题的正文许可或形成来源已撤回，原问与原答保持');
+    if(checkpoint?.status==='acquired'&&queryRawFinal(checkpoint,usage))return decision('local','local-result','原回答已完整收到；按原回执接回答案与消息反应，不重新提问','retry-question',true);
+    if(checkpoint&&['received','ready'].includes(checkpoint.status)&&checkpoint.blockedReason&&complete(usage)&&checkpoint.locallyRejectedUsageId!==usage!.id)return decision('local','local-result','已收到原回答，可用保存的原文重新核对并保存','retry-question');
     if(checkpoint&&['received','ready'].includes(checkpoint.status)&&checkpoint.blockedReason&&complete(usage)&&state.agentSessions?.some(session=>session.status==='open'&&session.bookId===question.bookId&&session.partnerId===state.partnerId&&session.taskKey===JSON.stringify(['question',question.id,'main'])))return decision('user','continue','沿原问题的已结算原答和原生会话明确续交','retry-question');
     if(checkpoint&&['received','ready'].includes(checkpoint.status))return decision('local','local-result','验收并保存原问题已收到的完整结果','retry-question',true);
     return decision('user','continue','沿原问题和已取材料明确继续','retry-question');
@@ -162,8 +199,8 @@ export function decideReadingRecovery(state:State,target:ReadingRecoveryTarget,o
     const pending=draft&&!draft.continuation?state.chats.filter(chat=>chat.bookId===target.bookId&&chatBelongsToPartner(state,chat)&&pendingSceneExpression(chat,target.requestId)):[];
     const consumed=!!isSceneRead(state,target.requestId)||!!receipt&&!draft&&consumedCompanionReadingReceipt(state,receipt)||!!usage?.requestKey&&state.readings?.some(record=>[record.draftId,...(record.supersededReceiptIds??[])].some(id=>id&&state.usage.some(original=>original.id===id&&original.requestKey===usage.requestKey)));
     const historicalTask=!!usage?.requestKey&&state.usage.some(original=>original.requestKey===usage.requestKey&&original.readingTaskFailure?.disposition==='history');
-    if(consumed&&!pending.length)return uncertain(usage)?settlement('原现场已有真实后继成果；这次原调用费用仍待确认',undefined,false,true):history('原现场已由其真实成果或后继提交消费');
-    if(historicalTask&&!pending.length)return uncertain(usage)?settlement('自动现场已退出等待，原调用费用仍待核实',undefined,false,true):history('独立合法成果已保存，过时自动现场的其余原答与错误保留历史');
+    if(consumed&&!pending.length)return uncertain(usage)?fees('原现场已有后继成果；只核验这次原调用费用'):history('原现场已由其真实成果或后继提交消费');
+    if(historicalTask&&!pending.length)return uncertain(usage)?fees('自动现场已退出等待；只核验这次原调用费用'):history('独立合法成果已保存，过时自动现场的其余原答与错误保留历史');
     if(!book||rawTask&&!versionAllows(book,rawTask.version,rawTask.ranges)||!carrierAllows(book,draft??receipt))return blocked('原现场的正文版本或前缀范围不属于当前作品');
     if(options.closing)return blocked('正在等待回复并保存阅读记录');
     if(options.running||usage&&options.inFlightRequestIds?.has(usage.id))return running();
@@ -178,14 +215,21 @@ export function decideReadingRecovery(state:State,target:ReadingRecoveryTarget,o
       if(!oldScene&&!failed)return decision('condition','none','原稿已保存，等待同一现场满足发表条件');
       return decision('local','local-result','补存原现场尚未保存的发表结果；过时即时表达保留原件并结束等待','recover-scene',true);
     }
-    if(complete(usage)&&!usage?.modelOutcome&&(draft&&!draft.continuation||receipt||usage?.agentResponse&&usage.agentSessionId&&usage.agentCallId))return decision('local','local-result','验收原现场完整原答并保存合法独立成果','recover-scene',true);
+    if(complete(usage)&&!usage?.modelOutcome&&(draft&&!draft.continuation||receipt||usage?.agentResponse&&rawSceneFinal(usage,agentSession)))return decision('local','local-result','验收原现场完整原答并保存合法独立成果','recover-scene',true);
+    if(complete(usage)&&usage?.agentResponse&&rawSceneSessionOwnsCall(usage,agentSession)){
+      const origin=material?.sceneOrigin;
+      if(origin&&options.sceneInstanceId!==undefined&&origin.instanceId!==options.sceneInstanceId||options.sessionActive===false||options.activeBookId!==undefined&&options.activeBookId!==target.bookId)return history('原现场已经结束；中间工具结果与费用保留，不重开现场');
+      if(options.paused)return blocked('阅读已暂停；原现场中间工具结果已保存，恢复阅读后可明确继续');
+      if(!allowContinue(target.bookId))return blocked('原现场仍有工具或提交待完成；开启同一阅读现场后可明确继续');
+      return decision('user','continue','沿原现场会话接回原答和工具结果，明确继续尚未完成的任务','recover-scene');
+    }
     if(draft||receipt)return blocked('原结果的结算与派发身份尚待核齐，原件已保留');
     return history('自动现场已停止；原答、错误与费用记录保留历史');
   }
 
   // Maintenance owns a frozen job/claim. Historical fee rows may outlive it.
   if(usage&&usage.maintenanceDispatch?.request.maintenanceJobId!==target.jobId){let key:unknown;try{key=usage.requestKey&&JSON.parse(usage.requestKey);}catch{}if(!Array.isArray(key)||key[5]!=='maintenance'||key[6]!==target.jobId||job&&(key[0]!==job.bookId||key[1]!==job.version||key[2]!==job.partnerId))return blocked('原请求不属于这个维护任务');}
-  if(!job)return uncertain(usage)?settlement('原维护已有后继，原调用费用仍待核实',undefined,false,true):history('原维护任务已完成或退出');
+  if(!job)return uncertain(usage)?fees('原维护已完成或退出；只核验这次原调用费用'):history('原维护任务已完成或退出');
   if(job.partnerId!==state.partnerId)return blocked('原维护不属于当前伙伴');
   if(job.dismissed){
     if(usage&&options.inFlightRequestIds?.has(usage.id))return running();
@@ -198,7 +242,7 @@ export function decideReadingRecovery(state:State,target:ReadingRecoveryTarget,o
   }
   if(job.partnerId!==state.partnerId||!versionAllows(book,job.version,[...job.ranges,...(job.viewReviewRanges??[])])||!carrierAllows(book,draft??receipt))return blocked('原维护的伙伴、正文版本或前缀范围不适用');
   const sameClaim=!!usage?.maintenanceDispatch&&state.usage.some(value=>value.maintenanceDispatch?.request.maintenanceJobId===job.id&&value.maintenanceDispatch.claim.hash===usage.maintenanceDispatch!.claim.hash&&!!value.maintenanceDispatch.committed);
-  if(usage?.maintenanceDispatch?.committed||sameClaim)return uncertain(usage)?settlement('原维护claim已提交，原调用费用仍待确认',undefined,false,true):history('原维护的真实claim已提交');
+  if(usage?.maintenanceDispatch?.committed||sameClaim)return uncertain(usage)?fees('原维护成果已提交；只核验这次原调用费用'):history('原维护的真实claim已提交');
   if(options.closing)return blocked('正在等待回复并保存阅读记录');
   // A persisted job retains unfinished work across pause and cold start.
   // Only its live executor or actual in-flight request owns running work.
@@ -265,7 +309,7 @@ export function listReadingRecoveryTargets(state:State,options:{includeHistory?:
   for(const record of state.readings??[])for(const id of [record.draftId,...(record.supersededReceiptIds??[])])if(id){consumedIds.add(id);const key=usageById.get(id)?.requestKey;if(key)consumedTaskKeys.add(key);}
   for(const draft of state.readingDrafts??[])for(const id of draft.supersededReceiptIds??[])consumedIds.add(id);
   for(const usage of state.usage){if(usage.questionId)latestQuestions.set(usage.questionId,usage);if(usage.readingTaskFailure?.disposition==='history'&&usage.requestKey)historicalTaskKeys.add(usage.requestKey);}
-  for(const question of questions.values()){const checkpoint=checkpoints.get(question.id);if(options.includeHistory||['pending','failed','stopped'].includes(question.delivery??'')||checkpoint&&['received','ready'].includes(checkpoint.status))put({kind:'question',questionId:question.id});}
+  for(const question of questions.values()){const checkpoint=checkpoints.get(question.id);if(options.includeHistory||['pending','failed','stopped'].includes(question.delivery??'')||checkpoint&&['received','ready'].includes(checkpoint.status)||queryReactionsPending(checkpoint,latestQuestions.get(question.id)))put({kind:'question',questionId:question.id});}
   const sceneDraftIds=new Set<string>();
   for(const draft of state.readingDrafts??[])if(draft.partnerId===state.partnerId&&draft.input==='现场参与'){
     sceneDraftIds.add(draft.id);const usage=usageById.get(draft.id);if(options.includeHistory||pendingExpressionIds.has(draft.id)||!consumedIds.has(draft.id)&&usage?.readingTaskFailure?.disposition!=='history'&&(!usage?.requestKey||!historicalTaskKeys.has(usage.requestKey)))put({kind:'scene',bookId:draft.bookId,requestId:draft.id});
@@ -279,7 +323,8 @@ export function listReadingRecoveryTargets(state:State,options:{includeHistory?:
     const unsettled=uncertain(usage);
     if(usage.questionId){
       const question=questions.get(usage.questionId),checkpoint=checkpoints.get(usage.questionId),current=usageById.get(checkpoint?.pendingReceipt?.usageId??'')??latestQuestions.get(usage.questionId);
-      if(question&&(options.includeHistory||unsettled&&(current?.id!==usage.id||question.delivery==='answered')))put({kind:'question',questionId:usage.questionId,requestId:usage.id});continue;
+      const session=agentSessions.get(usage.agentSessionId??'');
+      if((question||checkpoint?.partnerId===state.partnerId||session?.partnerId===state.partnerId)&&(options.includeHistory||unsettled&&(current?.id!==usage.id||!question||question.delivery==='answered')))put({kind:'question',questionId:usage.questionId,requestId:usage.id});continue;
     }
     if(!options.includeHistory&&!unsettled&&(consumedIds.has(usage.id)||usage.requestKey&&(consumedTaskKeys.has(usage.requestKey)||historicalTaskKeys.has(usage.requestKey))))continue;
     if(usage.maintenanceDispatch){

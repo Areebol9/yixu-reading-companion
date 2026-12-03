@@ -195,7 +195,7 @@ export function validateReadingDrafts(state: State, checkOriginal=true): void {
       if(usage){let key;try{key=JSON.parse(usage.requestKey!);}catch{throw Error('并发阅读接续任务身份无效');}if(!Array.isArray(key)||key.length!==5||key[0]!==d.bookId||key[1]!==d.version||key[2]!==d.partnerId||key[3]!==d.source||JSON.stringify(key[4])!==JSON.stringify(d.ranges.map(({start,end})=>({start,end}))))throw Error('并发阅读接续任务身份不符');}
     }
     seen.add(d.id);
-    for(const [key,q]of c.passages){if(!/^p[1-9]\d*$/.test(key)||!q||typeof q.text!=='string'||q.text.length>200||!ranges([q.evidence])||q.evidence.bookId!==b.id||q.evidence.version!==b.version||
+    for(const [key,q]of c.passages){if(!/^p[1-9]\d*$/.test(key)||!q||typeof q.text!=='string'||!ranges([q.evidence])||q.text.length!==q.evidence.end-q.evidence.start||q.evidence.bookId!==b.id||q.evidence.version!==b.version||
       !c.originalRanges.some(r=>r.start<=q.evidence.start&&r.end>=q.evidence.end)||checkOriginal&&q.text!==b.text.slice(q.evidence.start,q.evidence.end))throw Error('阅读草稿原文片段无效');}
     const r=parseReadingReply(JSON.stringify(d.result),c.stateWriteVersion??1,c.readingStrategy??'structured');
     if(r.thoughts.some(t=>t.temporal!==undefined||t.clue!==undefined)&&(c.worldCandidate!=='v1'||c.narrativeMode!=='stages'||c.readingStrategy==='full-original'))throw Error('旧草稿未开放有源时间与线索写入');

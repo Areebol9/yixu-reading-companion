@@ -11,7 +11,8 @@ export function visibleReadingRange(paper: HTMLElement | null, content: HTMLElem
     const node = element.firstChild, offset = Number(element.dataset.readingStart), limit = Number(element.dataset.readingEnd);
     if (node?.nodeType !== Node.TEXT_NODE || !Number.isSafeInteger(offset) || !Number.isSafeInteger(limit)) continue;
     const text = node.textContent ?? '', length = text.length, bounds = element.getBoundingClientRect();
-    if (!length || limit - offset !== length || offset < page.start || limit > page.end || bounds.bottom <= top || bounds.top >= bottom) continue;
+    if(bounds.top>=bottom)break;
+    if (!length || limit - offset !== length || offset < page.start || limit > page.end || bounds.bottom <= top) continue;
     const range = document.createRange();
     const rect = (index: number) => { range.setStart(node, index); range.setEnd(node, index + 1); return range.getBoundingClientRect(); };
     const lowerBound = (test: (index: number) => boolean) => { let low = 0, high = length; while (low < high) { const middle = (low + high) >>> 1; if (test(middle)) high = middle; else low = middle + 1; } return low; };
@@ -25,10 +26,17 @@ export function visibleReadingRange(paper: HTMLElement | null, content: HTMLElem
   if (first !== undefined && last !== undefined && last > first) return { start: first, end: last };
 }
 
-export function restoreReadingPosition(paper: HTMLElement | null, content: HTMLElement | null, position: number) {
+export function readingPositionOffset(paper:HTMLElement|null,content:HTMLElement|null,position:number){
+  if(!paper||!content)return;
+  const target=[...content.querySelectorAll<HTMLElement>('[data-reading-start]')].find(element=>Number(element.dataset.readingStart)<=position&&Number(element.dataset.readingEnd)>position),node=target?.firstChild;
+  if(!target||node?.nodeType!==Node.TEXT_NODE)return;
+  const range=document.createRange(),index=position-Number(target.dataset.readingStart);range.setStart(node,index);range.setEnd(node,index+1);return range.getBoundingClientRect().top-paper.getBoundingClientRect().top;
+}
+
+export function restoreReadingPosition(paper: HTMLElement | null, content: HTMLElement | null, position: number,offset?:number) {
   if (!paper || !content) return;
   paper.scrollTop = 0;
-  if (position <= Number(content.querySelector<HTMLElement>('[data-reading-start]')?.dataset.readingStart ?? position)) return;
+  if (offset===undefined&&position <= Number(content.querySelector<HTMLElement>('[data-reading-start]')?.dataset.readingStart ?? position)) return;
   const paragraphs = [...content.querySelectorAll<HTMLElement>('[data-reading-start]')];
   // An exclusive body endpoint (or trailing layout whitespace) has no glyph.
   // Keep its original coordinate and restore the last rendered text instead.
@@ -39,5 +47,5 @@ export function restoreReadingPosition(paper: HTMLElement | null, content: HTMLE
   if (!target || node?.nodeType !== Node.TEXT_NODE) return;
   const index = Math.max(0, Math.min((node.textContent?.length ?? 1) - 1, position - Number(target.dataset.readingStart)));
   const range = document.createRange(); range.setStart(node, index); range.setEnd(node, index + 1);
-  paper.scrollTop = Math.max(0, range.getBoundingClientRect().top - paper.getBoundingClientRect().top - 24);
+  paper.scrollTop = Math.max(0, range.getBoundingClientRect().top - paper.getBoundingClientRect().top - (offset??24));
 }

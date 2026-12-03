@@ -3,7 +3,8 @@ import type {Service} from './types.ts';
 export type ProviderCapabilities={
   version:'provider-capabilities-v1';
   transport:'native-http'|'cli-text';
-  provider:'deepseek'|'openai-compatible'|'local-cli';
+  provider:'deepseek'|'openai'|'openai-compatible'|'local-cli';
+  api?:'chat-completions'|'responses';
   nativeTools:boolean;
   schema:'json-schema'|'deepseek-strict';
   strict:boolean;
@@ -30,12 +31,13 @@ export type ProviderTermination={
 };
 
 export function validateProviderCapabilities(value:ProviderCapabilities,service?:Pick<Service,'baseUrl'|'maxOutput'>):void{
-  if(!value||value.version!=='provider-capabilities-v1'||!['native-http','cli-text'].includes(value.transport)||!['deepseek','openai-compatible','local-cli'].includes(value.provider)||typeof value.nativeTools!=='boolean'||!['json-schema','deepseek-strict'].includes(value.schema)||typeof value.strict!=='boolean'||!['required','optional','unsupported'].includes(value.reasoningContinuation)||value.contextAccounting!=='utf8-conservative'||!Array.isArray(value.evidence)||!value.evidence.length||value.evidence.some(item=>typeof item!=='string'||!item.trim())||!value.outputLimit||!['provider-max-tokens','contract-only'].includes(value.outputLimit.kind)||!Number.isSafeInteger(value.outputLimit.maxTokens)||value.outputLimit.maxTokens<256)throw Error('提供方能力声明无效');
+  if(!value||value.version!=='provider-capabilities-v1'||!['native-http','cli-text'].includes(value.transport)||!['deepseek','openai','openai-compatible','local-cli'].includes(value.provider)||value.api!==undefined&&!['chat-completions','responses'].includes(value.api)||typeof value.nativeTools!=='boolean'||!['json-schema','deepseek-strict'].includes(value.schema)||typeof value.strict!=='boolean'||!['required','optional','unsupported'].includes(value.reasoningContinuation)||value.contextAccounting!=='utf8-conservative'||!Array.isArray(value.evidence)||!value.evidence.length||value.evidence.some(item=>typeof item!=='string'||!item.trim())||!value.outputLimit||!['provider-max-tokens','contract-only'].includes(value.outputLimit.kind)||!Number.isSafeInteger(value.outputLimit.maxTokens)||value.outputLimit.maxTokens<256)throw Error('提供方能力声明无效');
   if(value.transport==='cli-text'&&(value.nativeTools||value.strict||value.outputLimit.kind!=='contract-only'))throw Error('CLI文本渠道不能声明提供方原生工具或输出硬限制');
   if(value.strict!==(value.schema==='deepseek-strict')||value.strict&&(value.provider!=='deepseek'||value.transport!=='native-http'||!value.nativeTools))throw Error('strict能力与工具渠道声明不一致');
   if(service){
     if(service.maxOutput>value.outputLimit.maxTokens)throw Error(value.outputLimit.kind==='provider-max-tokens'?'单次输出超过提供方声明能力':'单次输出超过渠道请求合同');
     const url=new URL(service.baseUrl);
+    if(value.provider==='openai'&&url.origin!=='https://api.openai.com')throw Error('OpenAI原生能力只适用于官方接口');
     if(value.provider==='deepseek'&&(url.origin!=='https://api.deepseek.com'||!['','/','/v1','/beta'].includes(url.pathname.replace(/\/$/,''))))throw Error('DeepSeek原生能力只适用于官方直接接口');
     if(value.strict&&url.pathname.replace(/\/$/,'')!=='/beta')throw Error('DeepSeek strict必须显式使用官方Beta接口');
   }

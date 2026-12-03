@@ -6,8 +6,31 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="assets/app-icon.svg">
 <title>宜序伴读</title>
-<style>body{margin:0;font:16px system-ui;background:#f7f4ed;color:#443c32;display:grid;place-content:center;min-height:100vh;text-align:center}img{width:80px;height:80px;margin:0 auto 12px}h1{font-size:28px;font-weight:600;margin:12px 0}p{color:#75695d;margin:6px 24px;line-height:1.6;max-width:620px}button{font:inherit;color:inherit;border:1px solid #c7bbab;border-radius:8px;background:#fffdf8;padding:10px 16px;margin:14px 5px;cursor:pointer}button:disabled{opacity:.55;cursor:wait}</style>
+<style>
+  body{margin:0;font:16px system-ui;color:var(--startup-text, CanvasText);display:flex;flex-direction:column;min-height:100vh;text-align:center;visibility:hidden}
+  html[data-appearance-ready] body{visibility:visible;background:var(--startup-sidebar, Canvas)}
+  main{display:grid;place-content:center;flex:1}
+  img{width:80px;height:80px;margin:0 auto 12px}
+  h1{font-size:28px;font-weight:600;margin:12px 0}
+  p{margin:6px 24px;line-height:1.6;max-width:620px}
+  button{font:inherit;color:inherit;border:1px solid color-mix(in srgb, currentColor 34%, transparent);border-radius:8px;background:color-mix(in srgb, currentColor 7%, var(--startup-sidebar, Canvas));padding:10px 16px;margin:14px 5px;cursor:pointer}
+  button:disabled{opacity:.55;cursor:wait}
+  #titlebar{height:max(26px, env(titlebar-area-height, 34px));background:var(--startup-title, Canvas);app-region:drag;-webkit-app-region:drag;user-select:none}
+  #titlebar:not([hidden]){display:block}
+  #titlebar > div{box-sizing:border-box;margin-left:env(titlebar-area-x, 0px);width:env(titlebar-area-width, 100%);height:100%;display:flex;align-items:center;gap:4px;padding-left:12px}
+  #titlebar button{align-self:stretch;app-region:no-drag;-webkit-app-region:no-drag;border:0;border-radius:0;background:transparent;margin:0;padding:0 10px;font-size:13px}
+  #titlebar button:hover,#titlebar button[aria-expanded=true]{background:color-mix(in srgb, currentColor 13%, transparent)}
+  #titlebar button:focus-visible{outline:1px solid currentColor;outline-offset:-3px}
+</style>
 <script src="starting.js" defer></script>
 </head>
-<body><img src="assets/app-icon.svg" alt=""><h1 id="app-name">宜序伴读</h1><p id="startup-message" role="status">正在连接本地阅读存档…</p><div id="project-actions" hidden><button type="button" id="open-project">打开书籍工程</button><button type="button" id="local-library">返回本机书架</button></div></body>
+<body>
+  <header id="titlebar" hidden><div><button type="button" data-menu="file" aria-haspopup="menu" aria-expanded="false">文件</button><button type="button" data-menu="view" aria-haspopup="menu" aria-expanded="false">视图</button></div></header>
+  <main>
+    <img src="assets/app-icon.svg" alt="">
+    <h1 id="app-name">宜序伴读</h1>
+    <p id="startup-message" role="status">正在打开阅读存档…</p>
+    <div id="project-actions" hidden><button type="button" id="open-project">打开书籍文件夹</button><button type="button" id="local-library">返回本机书架</button></div>
+  </main>
+</body>
 </html>

@@ -6,6 +6,7 @@ import {initialState} from '../core/state.ts';
 import {restoreBackupState} from '../core/backup.ts';
 import {hydrateMemoryBodies} from '../core/memory-bodies.ts';
 import {validateFormationSources} from '../core/formation-sources.ts';
+import {bulkPreparationBlocked} from '../core/bulk-preparation.ts';
 import {validateWorkbenchDraft, type ObservationMetadata} from '../workbench/observation-store.ts';
 import type {FormationSources, State, StateCollection} from '../core/types.ts';
 
@@ -90,6 +91,7 @@ async function prepareSharedBookProject(source:NodeStore,targetFile:string,bookI
   if(!original)fail('source','没有已保存的阅读资料');
   const sourceBook=original.books.find(book=>book.id===bookId);
   if(!sourceBook)fail('bookId','所选书籍不存在');
+  if(bulkPreparationBlocked(original,bookId))fail('bulkPreparation','前文导入尚未完成，请在完成后保存分享副本；完整备份可保留接续进度');
   const book=structuredClone(sourceBook);
   book.text=await source.readBookText(book.version);
   delete book.residentRanges;delete book.readingSourceId;
@@ -116,7 +118,7 @@ async function prepareSharedBookProject(source:NodeStore,targetFile:string,bookI
   for(const name of retained)findPartners(state[name]);
   findPartners(book);
   state.partners=structuredClone(original.partners.filter(partner=>partnerIds.has(partner.id)));
-  for(const partner of state.partners){delete partner.modelService;partner.backgroundBooks=partner.backgroundBooks.filter(id=>id===bookId);}
+  for(const partner of state.partners){delete partner.modelService;delete partner.momentState;partner.backgroundBooks=partner.backgroundBooks.filter(id=>id===bookId);}
   state.partnerPersonaVersions=structuredClone((original.partnerPersonaVersions??[]).filter(item=>partnerIds.has(item.partnerId)));
   state.partnerThemes=structuredClone((original.partnerThemes??[]).filter(item=>partnerIds.has(item.partnerId)));
   state.habits=structuredClone((original.habits??[]).filter(habit=>partnerIds.has(habit.partnerId)&&(!habit.sourceBookId||habit.sourceBookId===bookId)));

@@ -87,7 +87,7 @@ export async function createRemoteWorkbenchClient(connection: CompanionConnectio
     const pending=(state:WorkbenchClientOperation['state'])=>{
       if(closed)return;
       const previous=clientOperations.get(request.id);if(previous?.state===state)return;
-      const role=['preparePrevious','refreshReadingViews','resumeMaintenance','resumeTerminatedMaintenance','closeLostMaintenance','dismissMaintenance','restoreMaintenance','recognizeBookDirectory'].includes(request.name)||request.name==='recoverReading'&&(request.args[0] as {kind?:string}|undefined)?.kind==='maintenance'?'maintenance':'conversation';
+      const role=['preparePrevious','inspectBulkPreparation','estimateBulkPreparation','startBulkPreparation','pauseBulkPreparation','resumeBulkPreparation','refreshReadingViews','resumeMaintenance','resumeTerminatedMaintenance','closeLostMaintenance','dismissMaintenance','restoreMaintenance','recognizeBookDirectory'].includes(request.name)||request.name==='recoverReading'&&(request.args[0] as {kind?:string}|undefined)?.kind==='maintenance'?'maintenance':'conversation';
       clientOperations.set(request.id,{id:request.id,epoch:request.epoch,command:request.name,role,bookId,startedAt,state});project();
     };
     const statusOf=(error:unknown)=>error&&typeof error==='object'&&'status'in error?Number(error.status):undefined;
@@ -147,7 +147,11 @@ export async function createRemoteWorkbenchClient(connection: CompanionConnectio
       const kind=/\.json$/i.test(file.name)?'backup':'text',source=kind==='text'?sourceFileFromSelection(file):undefined;
       const query=new URLSearchParams({kind,name:file.name,...(source?.path?{sourcePath:source.path}:{})});
       const response=await fetchHost('/imports?'+query,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
-      const result=await response.json();if(result.error)throw Error(result.error);if(result.connectArchiveId)await redirect(result.connectArchiveId);
+      const result=await response.json();if(result.error)throw Error(result.error);
+      if(result.connectArchiveId){
+        try{await redirect(result.connectArchiveId);}
+        catch(cause){throw new Error('备份已保存为新存档。暂时打不开这份存档，请关闭并重新打开客户端，从阅读存档中选择它。',{cause});}
+      }
     },
     async extendBookSourceFile(bookId:string,file:File,title?:string){
       if(redirected?.extendBookSourceFile)return redirected.extendBookSourceFile(bookId,file,title);
@@ -166,7 +170,7 @@ export async function createRemoteWorkbenchClient(connection: CompanionConnectio
         if(browserArchive){if(import.meta.env?.VITE_YIXU_DESKTOP || window.yixuDesktop)return Promise.reject(Error('此存档仍在原浏览器，新客户端仅使用自己的正常存档'));return import('./store.ts').then(module=>module.exportArchivedWorkbenchBackup(String(args[0]),browserArchive)).then(text=>({name:'伴读归档备份-'+args[0]+'.json',text}));}
         if(key==='getPartnerAvatar')return fetchHost('/partner-avatars/'+encodeURIComponent(String(args[0]))).then(response=>response.json()).then(value=>value.dataUrl);
         // Never retry a command automatically. Domain receipts own actual side effects.
-        const request = {id: crypto.randomUUID(), epoch, name: key, args};
+        const request = {id: crypto.randomUUID(), epoch, name: key, args:key==='setQuiet'&&args.length===1&&args[0]===undefined?[]:args};
         const task = commandReceipt(request).then(async receipt => { if (receipt.error) throw Error(receipt.error);const value=receipt.value as any;if(value?.connectArchiveId){await redirect(value.connectArchiveId);return;}
           if(value?.download)value.download={...value.download,url:new URL(value.download.path,url).href,token:connection.token};return value; });
         // A domain refusal belongs to its caller; it is not evidence that the

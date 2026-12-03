@@ -24,6 +24,7 @@ export type ApplicationSnapshot = ReadonlyData<{
    * per book (all publications for a fresh archive), and 20 recent seen replies.
    * The first saved receipt's conversation anchors the continuous range. */
   recentPublications?: PublishedReplyView[];
+  bulkPreparation?:{bookId:string;observation:import('./types.ts').BulkPreparationObservation}[];
   questionProgress?:{questionId:string;status:string;receiptPending:boolean;pendingRequestId?:string;blockedReason?:string}[];
   readingViews?:{bookId:string;progress:ReturnType<typeof import('./published-views.ts').viewProgress>}[];
   state: Omit<State, 'books'|'readingDrafts'|'queryCheckpoints'|'companionReadingReceipts'|'companionCorrectionRepairs'|'agentSessions'|'memories'|'chats'|'usage'> & { books: BookMetadata[]; memories: MemorySummary[];chats:ChatSummary[];usage:Omit<Usage,'maintenanceDispatch'|'agentResponse'>[] };
@@ -39,7 +40,7 @@ export type ApplicationSnapshot = ReadonlyData<{
   recording: boolean; voiceDraft: string; captureStarting: boolean; voiceActive: boolean;
 }>;
 export const applicationCommands = [
-  'reconcileBookAnalysis', 'importText', 'recognizeBookDirectory', 'selectBook', 'renameBook', 'extendBookSource', 'readBookRange', 'setArchived', 'setKnown', 'confirmLocatedPosition', 'setFrontMatterIncluded', 'locatePosition', 'startReading', 'setReadingMode', 'prepare',
+  'startBulkPreparation','pauseBulkPreparation','resumeBulkPreparation','inspectBulkPreparation','reconcileBookAnalysis', 'importText', 'recognizeBookDirectory', 'selectBook', 'renameBook', 'extendBookSource', 'readBookRange', 'setArchived', 'setKnown', 'confirmLocatedPosition', 'setFrontMatterIncluded', 'locatePosition', 'startReading', 'setReadingMode', 'prepare',
   'prepareBackground', 'finishReading', 'pause', 'stop', 'pauseReadingSafely', 'resumeReadingSafely', 'stopReadingSafely', 'quiet', 'newDiscussion', 'continueConversation', 'renameConversation',
   'listParagraphComments', 'postParagraphComment', 'resumeSceneParticipation', 'setParagraphCommentLiked', 'setMessageEmojiReaction', 'recordMessagePresentation', 'clearUnreadMessages', 'requestParagraphReply', 'askAboutParagraphComment', 'ask', 'askWithFuture', 'expandReply', 'retryQuestion', 'recoverQuestionReceipt', 'recoverReading', 'resumeTerminatedMaintenance', 'resumeMaintenance', 'closeLostMaintenance', 'dismissMaintenance', 'restoreMaintenance', 'correctTranscript', 'correctMemory', 'reviewFacts', 'reviewFact', 'resumeFactReview', 'cancelFactReview', 'forgetMemory',
   'deleteChat', 'setCommonHabit', 'updatePartner', 'updatePartnerProfile', 'adoptPartnerPersona', 'createPartner', 'selectPartner', 'setPartnerAvatar', 'getPartnerAvatar', 'addService', 'selectService', 'updateService',

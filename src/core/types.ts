@@ -233,7 +233,9 @@ export type HydratedMemory = Memory & {text:string};
 export type MessageEmojiReaction={actor:'user'|'partner';actorId:string;emoji:string;createdAt:number};
 export type Chat = {
   emojiReactions?:MessageEmojiReaction[];
-  presentationReceipt?:{notifiedAt?:number;seenAt?:number;clearedAt?:number};
+  /** Renderer presentation of one complete saved reply. Older records retain their Markdown layout. */
+  chatDisplay?:'turn'|'long';
+  presentationReceipt?:{notifiedAt?:number;seenAt?:number;clearedAt?:number;visibleRanges?:readonly Range[]};
   recoveredFrom?:{requestId:string;sourceTime:number;recoveredAt:number};
   expressionAnchor?:import('./paragraph-comments.ts').ParagraphAnchor;
   expressionContract?:'paragraph-expressions-v1'; historicalCommentIds?:string[]; presentation?:'paragraph'; anchor?:import('./paragraph-comments.ts').ParagraphAnchor;
@@ -241,12 +243,16 @@ export type Chat = {
   /** A reader's interaction with this exact comment, never a fact or general preference. */
   readerInteraction?:{liked:boolean;updatedAt:number};
   /** Durable candidate state, distinct from the model's completed judgment. */
-  publication?:{status:'published'|'deferred'|'obsolete'|'save-failed';reason?:string;dueAt?:number;destination?:'paragraph';scene?:{instanceId:string;sessionId:string;generation:number;dialogueRevision:number;usageId:string;requestKey:string;stampHash:string}};
+  publication?:{status:'published'|'deferred'|'obsolete'|'save-failed';reason?:string;dueAt?:number;destination?:'paragraph';publishedAt?:number;scene?:{instanceId:string;sessionId:string;generation:number;dialogueRevision:number;usageId:string;requestKey:string;stampHash:string}};
+  /** Confirmed location when a reader sent or a companion released this sidebar message. */
+  readerPosition?:{version:string;offset:number};
   id: string; bookId: string; sessionId: string; role: 'user' | 'assistant'; text: string;
   partnerId?: string;
   evidence: Evidence[]; createdAt: number; excluded: boolean; futureGrant?: string;
   webSources?: WebReference[];
   delivery?: 'pending' | 'failed' | 'answered' | 'stopped';
+  /** Latest failed attempt to answer this saved user message. Dispatch and retry authority come from the request ledger. */
+  responseFailure?: string;
   longReply?: boolean;
   answerScope?:'overview'|'focused';
   /** Real dialogue remains visible, but cannot become later model material or memory. */
@@ -277,28 +283,48 @@ export type Conversation = {
 export type PartnerAvatar = {kind:'preset';id:string}|{kind:'image';assetId:string};
 export type PartnerAvatarAsset = {id:string;mimeType:'image/png'|'image/jpeg'|'image/webp';dataUrl:string;createdAt:number};
 export type PartnerPersonaParameters = {identityBackground?:string;values?:string;thinking?:string;interests?:string;emotions?:string;boundaries?:string;expression?:string};
+export type PartnerPersonaParameterValue = number|string|string[];
+export type PartnerPersonaParameterDefinition = {dimension:string;type:'integer_scale_1_to_5'|'enum'|'string_list';description:string;update_mode:'slow_evolution_with_experience';scale?:Record<string,string>;options?:Record<string,string>};
+/** Definitions and values are captured together so saved tasks retain their exact meaning. */
+/** Exact source wording. A connecting prefix belongs only between adjacent parts of the original prose. */
+export type PersonaProsePart={dimension:keyof PartnerPersonaParameters;text:string;prefix?:string};
+export type PartnerPersonaProfile = {formatVersion:'2026-11-05';definitionId:string;definitionVersion:string;identityCore:string;proseParts?:PersonaProsePart[];parameterDefinitions:Record<string,PartnerPersonaParameterDefinition>;parameterValues:Record<string,PartnerPersonaParameterValue>};
 export type PartnerPreferences = {userAddress?:string;partnerAddress?:string;relationshipRequests?:string;backgroundPersona?:boolean;limitAutomaticRequests?:boolean;persona?:PartnerPersonaParameters;fixedPersona?:Array<keyof PartnerPersonaParameters>};
-export type Partner = { legacyUnlabelled?:true; id: string; name: string; traits: string; backgroundBooks: string[]; personaVersionId?:string;templateId?:string;avatar?:PartnerAvatar;preferences?:PartnerPreferences;modelService?:Service };
+export type MomentKey = 'feeling'|'attention'|'unfinished'|'valence'|'arousal'|'state_justification';
+export type PartnerEmotionCategory = keyof typeof import('./partner-moment-state.ts').partnerEmotionCategories;
+export type PartnerEmotion = {category:PartnerEmotionCategory;intensity:'mild'|'clear'|'strong';object?:string;reason?:string};
+export type PartnerStatePatch = Partial<Record<'feeling'|'attention'|'unfinished'|'state_justification',string|null>>&{valence?:number|null;arousal?:number|null;emotions?:PartnerEmotion[]};
+export type PartnerTaskMomentSource = {kind?:'task';taskId:string;bookId?:string;conversationId?:string;personaVersionId?:string};
+export type PartnerMomentSource = PartnerTaskMomentSource | {kind:'user';partnerId:string;personaVersionId?:string;basis?:PartnerTaskMomentSource};
+export type PartnerMomentValue = {text:string;value?:number;formedAt:number;source:PartnerMomentSource};
+export type PartnerMomentValues = Partial<Record<MomentKey,PartnerMomentValue>>&{emotions?:{emotions:PartnerEmotion[];formedAt:number;source:PartnerMomentSource}};
+export type PartnerMomentState = {revision:number;lastOperationId:string;values:PartnerMomentValues};
+export type PartnerMomentEdit = {personaVersionId?:string;patch:Pick<PartnerStatePatch,'valence'|'arousal'|'state_justification'|'emotions'|'feeling'>};
+export type PartnerMomentSnapshot = {capturedAt?:number;partnerId:string;personaVersionId?:string;baseRevision:number;state?:PartnerMomentState;exchangeChatIds?:string[];exchangeGuard?:{instanceId:string;revision:number}};
+export type Partner = { momentState?:PartnerMomentState; legacyUnlabelled?:true; id: string; name: string; traits: string; backgroundBooks: string[]; personaVersionId?:string;templateId?:string;avatar?:PartnerAvatar;preferences?:PartnerPreferences;modelService?:Service };
 /** Only explicitly adopted resources belong here; candidates stay outside runtime persona data. */
 export type PartnerPersonaExample = {
   readonly id:string;readonly version:string;readonly source:{readonly kind:'fictional'|'external';readonly reference:string};readonly text:string;
-  /** Exact accepted persona content. Section bases also capture the effective user dimensions. */
-  readonly basis:({readonly text:string;readonly sections?:never}|{readonly sections:readonly {readonly title:string;readonly text:string}[];readonly text?:never})&{readonly parameters?:Readonly<PartnerPersonaParameters>};
+  /** Behavior examples capture accepted persona content. Adopted voice examples stay with the version and reach the foreground only for the exact effective expression. */
+  readonly basis:
+    | (({readonly text:string;readonly sections?:never}|{readonly sections:readonly {readonly title:string;readonly text:string}[];readonly text?:never})&{readonly expression?:never;readonly parameters?:Readonly<PartnerPersonaParameters>;readonly profile?:PartnerPersonaProfile})
+    | {readonly expression:string;readonly text?:never;readonly sections?:never;readonly parameters?:never;readonly profile?:never};
 };
-export type PartnerPersonaTemplate = {id:string;name:string;version:string;text:string;summary?:string;avatar:PartnerAvatar;protectedSections:readonly string[];adoptedExamples?:readonly PartnerPersonaExample[]};
+export type PartnerPersonaTemplate = {id:string;name:string;version:string;versionLabel?:string;text:string;summary?:string;avatar:PartnerAvatar;protectedSections:readonly string[];profile?:PartnerPersonaProfile;authoredExpressionSection?:string;adoptedExamples?:readonly PartnerPersonaExample[]};
 export type PartnerPersonaSource = {kind:'memory'|'chat';id:string;bookId:string;version:string}|{kind:'theme';id:string};
 export type PartnerPersonaEdit = {section:string;oldText:string;newText:string};
-export type PartnerPersonaRevision = {partnerId:string;baseVersionId:string;edits:PartnerPersonaEdit[];reason:string;sources:PartnerPersonaSource[]};
-export type PartnerPersonaVersion = {id:string;partnerId:string;templateId:string;templateVersion:string;previousId?:string;text:string;createdAt:number;reason:string;sources:PartnerPersonaSource[];edits?:PartnerPersonaEdit[];adoptedExamples?:PartnerPersonaExample[]};
+export type PartnerPersonaRevision = {partnerId:string;baseVersionId:string;edits:PartnerPersonaEdit[];parameterUpdates?:Record<string,PartnerPersonaParameterValue>;reason:string;sources:PartnerPersonaSource[]};
+export type PartnerPersonaVersion = {id:string;partnerId:string;templateId:string;templateVersion:string;previousId?:string;text:string;retainedUserText?:string;createdAt:number;reason:string;sources:PartnerPersonaSource[];edits?:PartnerPersonaEdit[];profile?:PartnerPersonaProfile;authoredExpressionSection?:string;parameterUpdates?:Record<string,PartnerPersonaParameterValue>;adoptedExamples?:PartnerPersonaExample[]};
 /** Captured once per task. A missing version identifies the untouched legacy traits. */
-export type PartnerPersonaSnapshot = {partnerId:string;personaVersionId?:string;name:string;text:string;preferences:PartnerPreferences;participation?:'persona'|'none';language?:'zh-CN'|'en';modelService?:Service;adoptedExamples?:PartnerPersonaExample[]};
+export type PartnerPersonaSnapshot = {partnerId:string;personaVersionId?:string;name:string;text:string;retainedUserText?:string;preferences:PartnerPreferences;participation?:'persona'|'none';language?:'zh-CN'|'en';modelService?:Service;profile?:PartnerPersonaProfile;authoredExpressionSection?:string;adoptedExamples?:PartnerPersonaExample[]};
 export type PartnerThemeVersion = {id:string;themeId:string;partnerId:string;previousId?:string;revision:number;title:string;summary:string;text:string;reason:string;sources:PartnerPersonaSource[];createdAt:number;edits?:{oldText:string;newText:string}[];appendText?:string;retired?:true};
 export type PartnerThemeRevision = {partnerId:string;themeId?:string;baseVersionId?:string;title?:string;summary?:string;text?:string;edits?:{oldText:string;newText:string}[];appendText?:string;reason:string;sources:PartnerPersonaSource[];retired?:true};
 export type PartnerMaintenanceProposal = {persona?:PartnerPersonaRevision;themes?:PartnerThemeRevision[];resolves?:string[]};
 export type PartnerMaintenanceCandidate = {id:string;partnerId:string;bookId:string;usageId?:string;proposal:unknown;reason:string;createdAt:number};
-export type ModelEffort = 'low' | 'medium' | 'high' | 'max';
+export type ModelEffort = 'none' | 'low' | 'medium' | 'high' | 'max' | 'xhigh';
 export type ModelParameterPatch = Partial<Pick<Service, 'effort' | 'maxOutput' | 'contextLimit'>> & {temperature?:number|null;topP?:number|null};
 export type Service = {
+  api?:'chat-completions'|'responses';
   binding?:true;
   id: string; name: string; baseUrl: string; model: string; contextLimit: number;
   effort: ModelEffort; maxOutput: number; enabled: boolean; secretRef: string;
@@ -320,6 +346,8 @@ export interface ModelDispatchFailure {
   blockerRequestIds?:readonly string[];
 }
 export type Usage = {
+  localDispatchReconciliation?:{kind:'legacy-local-request-too-large';at:number;previousStatus:Usage['status'];previousDispatchState:Usage['dispatchState'];previousInput:number;previousOutput:number;previousEstimated:boolean;terminationEvidence:string;payloadEvidence:string};
+  bulkPreparation?:{jobId:string;stageId:string};
   sceneOpportunity?:SceneOpportunity;
   id: string; time: number; serviceId: string; purpose: string; input: number; output: number;
   estimated: boolean; cost?: number; status: 'reserved' | 'complete' | 'failed' | 'unknown';
@@ -329,6 +357,8 @@ export type Usage = {
   reviewMemoryId?: string;
   questionId?:string;
   queryPhase?:'main'|'receipt-repair';
+  /** Historical standalone mode-selection receipts are private and never supply a published answer. */
+  preparationTool?:string;
   /** dispatch-started records a local attempt, never provider acceptance. */
   dispatchState?: 'not-dispatched' | 'dispatch-started' | 'response-received';
   dispatchFailure?:ModelDispatchFailure;
@@ -386,7 +416,40 @@ export type Settings = {
   minReadChars: number; minReactionMs: number; defaultQuiet: boolean;
   readingEffort?: ModelEffort;
 };
+export type BulkStageFailure={kind:'local'|'unknown'|'global';at:number;message:string;events?:{at:number;message:string}[]};
+export type BulkOriginalPiece=Range&{chapterIndex:number;fragment?:{paragraph?:number;index:number;total:number;partial?:true}};
+export type BulkPreparationStage={
+  id:string; ranges:Range[]; status:'pending'|'running'|'saved'; usageIds:string[];
+  memoryIds:string[]; sourceMemoryIds?:string[]; sourceBatchIds?:string[];
+  /** Local source mapping for the exact ordered chapter pieces in a reading request. */
+  originalPieces?:BulkOriginalPiece[];
+  /** Actual model conditions, frozen per dispatch rather than for the lifetime of a job. */
+  service?:Service; receivedAt?:number; savedAt?:number;
+  /** Exact failed validation, tied to the immutable raw response; user-facing
+   * progress uses a short reason while native repair sees the full diagnosis. */
+  lastSubmissionFailure?:{requestId?:string;errors:string[];issues:Record<string,unknown>[];at:number};
+  createdMemoryIds?:string[];updatedMemoryIds?:string[];reusedMemoryIds?:string[];
+  failure?:BulkStageFailure;failureHistory?:BulkStageFailure[];
+  timing?:{startedAt:number;materialReadyAt?:number;validationMs?:number;commitMs?:number;completedAt?:number};
+};
+export type BulkPreparationPhase='settling'|'planning'|'reading'|'synthesis'|'indexing'|'complete';
+export type ModelRequestStatus=Partial<import('./provider-stream.ts').ModelTransportActivity>&{requestId:string;known:boolean;active:boolean;receiptAvailable?:boolean};
+export type BulkPreparationObservation={owner:boolean;connected:boolean;lastDispatchAt?:number;lastStreamAt?:number;lastReceiptAt?:number;streamEvents:number;streamChars:number;inFlight:number;requests:readonly ModelRequestStatus[];checkedAt?:number};
+export type BulkPreparation={
+  id:string;bookId:string;version:string;partnerId:string;createdAt:number;updatedAt:number;
+  ranges:Range[];reusedRanges:Range[];concurrency:number;
+  status:'queued'|'running'|'pausing'|'paused'|'blocked'|'failed'|'complete';reason?:string;
+  batches:BulkPreparationStage[];synthesis:BulkPreparationStage[];usageIds:string[];
+  /** Original document heads are candidates for continuation, never rewritten by parallel readers. */
+  priorMemoryIds:string[];planned?:true;indexedAt?:number;completedAt?:number;
+  phase?:BulkPreparationPhase;
+  /** Private technical evidence remains distinct from a concise UI reason. */
+  lastFailure?:{at:number;message:string};
+  failureHistory?:{at:number;message:string}[];
+};
 export type State = {
+  /** Independent, book-owned prelude construction. Incomplete tasks fence companion work. */
+  bulkPreparations?:BulkPreparation[];
   /** Fixed archive creation boundary for message visibility; never advanced by reads or new sessions. */
   publicationTrackingStartedAt?:number;
   schema: 1; books: Book[]; memories: Memory[]; chats: Chat[]; conversations: Conversation[];
@@ -450,20 +513,22 @@ export type Session = {
 };
 export type ModelToolCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
 export type ModelTool = { name: string; description: string; parameters: Record<string, unknown> };
-export type ModelMessage = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string; tool_calls?: ModelToolCall[]; tool_call_id?: string; reasoning_content?: string };
-export type ModelReply = { content: string; input: number; output: number; estimated: boolean; elapsedMs: number;
+export type ModelMessage = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string; tool_calls?: ModelToolCall[]; tool_call_id?: string; reasoning_content?: string;providerReplay?:import('./openai-responses.ts').OpenAIResponsesReplay };
+export type ModelReply = { content: string; input: number; output: number; estimated: boolean; elapsedMs: number;providerReplay?:import('./openai-responses.ts').OpenAIResponsesReplay;
   providerReceipt?: import('./provider-capabilities.ts').ProviderReceipt;
   /** Untouched terminal carrier for diagnosis/feedback only; partial tools never execute. */
   rawTerminal?:{finishReason:string;message:Record<string,unknown>;usage:Record<string,unknown>;requestPolicy:{model:string;maxOutput:number}};
 };
 export type AgentModelReply = ModelReply & { requestId?:string; reasoning: string; toolCalls: ModelToolCall[]; finish: 'stop' | 'tool_calls' };
-export type ModelRequestIdentity={requestId:string;dispatchRole?:'ordinary'|'explicit-response';onStream?:import('./provider-stream.ts').ModelStreamObserver};
+export type ModelRequestIdentity={requestId:string;dispatchRole?:'ordinary'|'explicit-response';bulkPreparation?:{jobId:string;concurrency:number};onStream?:import('./provider-stream.ts').ModelStreamObserver;onActivity?:import('./provider-stream.ts').ModelTransportObserver};
 export type ModelPort = {
   tokenBudgetAuthority?:'provider-ledger';
   complete(service: Service, messages: ModelMessage[], signal: AbortSignal, request?: ModelRequestIdentity): Promise<ModelReply>;
   completeTools?(service: Service, messages: ModelMessage[], tools: ModelTool[], signal: AbortSignal, request?: ModelRequestIdentity): Promise<AgentModelReply>;
   /** Read an already completed host receipt. This method never dispatches a model. */
-  readQueryReceipt?(requestId:string,receivedResponse?:ModelReply):Promise<QueryHostReceipt>;
+  readQueryReceipt?(requestId:string,receivedResponse?:ModelReply,legacyProof?:LegacyLocalRejectionProof):Promise<QueryHostReceipt>;
+  /** Lightweight existing-request telemetry; never reads full replies or dispatches. */
+  readRequestStatuses?(requestIds:string[]):Promise<ModelRequestStatus[]>;
   /** Explicitly fence an unresolved local attempt. Never invokes a model. */
   closeReadingAttempt?(input:CloseReadingAttemptInput):Promise<CloseReadingAttemptResult>;
 };
@@ -471,7 +536,8 @@ export type ReadingAttemptReservation={inputTokens:number;outputTokens:number;to
 export type CloseReadingAttemptInput={requestId:string;serviceId:string;inputHash:string;payload:{messages:ModelMessage[];tools:ModelTool[]};reservation:ReadingAttemptReservation};
 export type LocalAttemptFenceIdentity={cohortId:string;protocolSHA:string;closedAt:string;fenceSHA:string};
 export type LocalAttemptFenceTermination=LocalAttemptFenceIdentity&{kind:'local-attempt-fence';serviceId:string;providerOutcome:'unknown';terminationEvidence:string;payloadEvidence:string};
-export type ReadingAttemptTermination={kind?:never;serviceId:string;hostPayloadHash:string;terminationEvidence:string;payloadEvidence:string}|LocalAttemptFenceTermination;
+export type LegacyLocalRejectionProof={kind:'legacy-local-request-too-large-v1';serviceId:string;inputHash:string;payload:{messages:ModelMessage[];tools:ModelTool[]};bridgeSourceHash:string;native:{sessionId:string;eventCount:number;agentCallId:string;snapshotHash:string}};
+export type ReadingAttemptTermination={kind?:never;serviceId:string;hostPayloadHash:string;terminationEvidence:string;payloadEvidence:string}|LocalAttemptFenceTermination|{kind:'legacy-local-request-too-large';providerOutcome:'not-dispatched';serviceId:string;hostPayloadHash:string;terminationEvidence:string;payloadEvidence:string};
 export type CloseReadingAttemptResult=QueryHostReceipt|{kind:'processing';requestId:string};
 export type QueryHostReceipt={requestId:string;inputHash:string;response:ModelReply|AgentModelReply;certificate:{nativeRequestHash:string;acceptedHash:string;resultHash:string;transport?:'subagent-test'};termination?:never;providerTermination?:never;providerReceipt?:never;outcome?:Exclude<ModelOutcome,{kind:'settlement-pending'}>;payload?:{messages:ModelMessage[];tools:ModelTool[]};material?:QueryMaterial;dependencyStamp?:string;legacyMaterialEvidence?:string}|{
  requestId:string;inputHash:string;termination:ReadingAttemptTermination;providerTermination?:never;providerReceipt?:never;response?:never;certificate?:never;outcome?:never;payload?:never;material?:never;dependencyStamp?:never;legacyMaterialEvidence?:never;
@@ -522,7 +588,7 @@ export type StoredCollectionRecord<K extends StateCollection>=K extends 'reading
 export type StoredStateChangeSet=Omit<StateChangeSet,'collections'>&{collections:{[K in StateCollection]?:{put?:StoredCollectionRecord<K>[];remove?:string[]}}};
 /** Returned only after the authoritative transaction committed these refs. */
 export type StorageCommitReceipt={id:string;collections:StoredStateChangeSet['collections']};
-export const stateCollections=['books','memories','chats','conversations','partners','partnerPersonaVersions','partnerThemes','partnerMaintenanceCandidates','usage','forgotten','transcriptRevisions','habits','tasks','readings','readingDrafts','queryCheckpoints','entityRoots','companionWorkspaces','companionReadingReceipts','companionCorrectionRepairs','publishedViews','viewPublications','maintenanceJobs','agentSessions'] as const;
+export const stateCollections=['books','memories','chats','conversations','partners','partnerPersonaVersions','partnerThemes','partnerMaintenanceCandidates','usage','forgotten','transcriptRevisions','habits','tasks','readings','readingDrafts','queryCheckpoints','entityRoots','companionWorkspaces','companionReadingReceipts','companionCorrectionRepairs','publishedViews','viewPublications','maintenanceJobs','agentSessions','bulkPreparations'] as const;
 export type StateCollection=typeof stateCollections[number];
 export type StateCollectionRecord<K extends StateCollection>=NonNullable<State[K]>[number];
 export type StateChangeSet={
@@ -553,9 +619,12 @@ export function parseOriginalHistoryQuery(value:unknown):OriginalHistoryQuery {
 export type OpinionIndexNavigation={currentUnderstanding?:Pick<Memory,'id'|'text'>};
 export type OrdinaryMemoryIndex={id:string;kind:MemoryKind;readingStage?:Range[];history?:true;origin?:'background';currentAlreadyProvided?:true;match?:{textStart:number;textEnd:number;text:string}};
 export type DiscussionQuery = { query?: string; offset?: number; chatId?: string; textStart?: number };
-export type ReadingReply = { partnerMaintenance?:PartnerMaintenanceProposal; partnerMaintenanceIssue?:{reason:string;proposal:unknown}; quiet?:true; sceneInsight?:SceneInsight; views?:ViewProposal[]; paragraphComments?:import('./paragraph-comments.ts').ParagraphCommentProposal[]; reaction?:import('./paragraph-comments.ts').ReadingExpression; reply: string; thoughts: Understanding[]; wantsLong: boolean; workspace?: { understanding?: string; focus?: string[]; working?:string[] }; readingBrief?: string; stageNarrative?: StageNarrativeReply; stateUpdates?: StateUpdate[]; arcUpdates?:ArcUpdate[];entityRoots?:EntityRootProposal[]; search?: string; lookup?: string; lookupHistory?:OriginalHistoryQuery; recall?: MemoryQuery; history?: DiscussionQuery; read?: Range; readPage?: string; title?: string; replyBasis?: MemoryBasis; reinforce?: string[] };
+export type ReadingReply = { partnerState?:PartnerStatePatch;partnerStateIssue?:{reason:string}; partnerStateSourceRequestId?:string; partnerMaintenance?:PartnerMaintenanceProposal; partnerMaintenanceIssue?:{reason:string;proposal:unknown}; quiet?:true; sceneInsight?:SceneInsight; views?:ViewProposal[]; paragraphComments?:import('./paragraph-comments.ts').ParagraphCommentProposal[]; reaction?:import('./paragraph-comments.ts').ReadingExpression; reply: string; thoughts: Understanding[]; wantsLong: boolean; workspace?: { understanding?: string; focus?: string[]; working?:string[] }; readingBrief?: string; stageNarrative?: StageNarrativeReply; stateUpdates?: StateUpdate[]; arcUpdates?:ArcUpdate[];entityRoots?:EntityRootProposal[]; search?: string; lookup?: string; lookupHistory?:OriginalHistoryQuery; recall?: MemoryQuery; history?: DiscussionQuery; read?: Range; readPage?: string; title?: string; replyBasis?: MemoryBasis; reinforce?: string[] };
 export type ReadingDraftRequest = { source: ReadingRecord['source']; ranges: Range[]; input: string; resumeId?: string; correctionRepairId?:string;maintenanceJobId?:string;maintenanceClaim?:string;sceneCommentIds?:string[];sceneOpportunity?:SceneOpportunity };
 export type ReadingDraftMaterial = {
+  /** Historical selection snapshot; new responses carry any mode alongside their own content. */
+  replyMode?:import('./reply-mode.ts').ReplyModeDecision;
+  momentStateSnapshot?:PartnerMomentSnapshot;
   /** Real published/user messages actually supplied, independent of maintenance. */
   conversationInputChatIds?:string[];
   /** Stable old p-label coordinates, without copying their original bodies. */
@@ -576,7 +645,7 @@ export type ReadingDraftMaterial = {
   sceneCommentIds?:string[];
   sceneOpportunity?:SceneOpportunity;
   sceneRecordIds?:string[];
-  sceneOrigin?:{instanceId:string;sessionId:string;generation:number;dialogueRevision:number};
+  sceneOrigin?:{instanceId:string;sessionId:string;generation:number;dialogueRevision:number;frontendModelStamp?:string};
   viewIds?:string[];
   maintenanceJobId?:string;
   maintenanceViewTargets?:MaintenanceViewTarget[];
@@ -658,7 +727,7 @@ export type CompanionReadingReceipt = {
   status:'received'|'blocked'; createdAt:number; blockedReason?:string;
 };
 export type QueryCheckpoint = {
-  messageEmojiReactionReceipts?:{targetId:string;emoji:string;active:boolean}[];
+  messageEmojiReactionReceipts?:{targetId:string;emoji:string;active:boolean;operation?:{requestId:string;toolCallId:string}}[];
   materialRef?:TaskMaterialRef;
   id:string;
   questionId:string;bookId:string;version:string;partnerId:string;questionStamp:string;
@@ -666,6 +735,8 @@ export type QueryCheckpoint = {
   candidate?:{format:'submit'|'content';text:string;finalText?:string;transport:'agent'|'json';phase:'main'|'receipt-repair'};material?:QueryMaterial;dependencyStamp?:string;
   result?:ReadingReply;replyId?:string;
   committedMemoryIds?:string[];
+  /** A paid answer that still failed domain validation after a local reread. */
+  locallyRejectedUsageId?:string;
   blockedReason?:string;
   limits?:{main:4|6|'host-admitted';'receipt-repair':1|2|'host-admitted'};
   /** The exact unresolved dispatch snapshot; replaced only by the next request. */

@@ -1,5 +1,5 @@
 import type {Observations} from './events.ts';
-import type {WorkbenchDraft,AutoReadingSettings} from './contract.ts';
+import type {WorkbenchDraft,AutoReadingSettings,BulkNoticeAcknowledgements} from './contract.ts';
 import type {State} from '../core/types.ts';
 import {bookLength} from '../core/books.ts';
 import {validateAutoReading} from './auto-reading.ts';
@@ -22,10 +22,11 @@ export function takeBackupWorkbenchMetadata(state:State):Partial<ObservationMeta
  if(metadata.drafts!==undefined){if(!metadata.drafts||typeof metadata.drafts!=='object'||Array.isArray(metadata.drafts))throw Error('备份草稿格式无效');for(const [key,draft]of Object.entries(metadata.drafts))validateWorkbenchDraft(state,key,draft as WorkbenchDraft);}
  if(metadata.autoReadingSettings!==undefined){const settings=metadata.autoReadingSettings as AutoReadingSettings,book=resolveBookVersion(state.books.find(book=>book.id===settings?.bookId),settings?.version);if(!book)throw Error('备份自动伴读设置不属于本存档');validateAutoReading(settings,book);}
  if(metadata.observations!==undefined){const log=metadata.observations as Observations;if(!log||!Array.isArray(log.events)||['ratings','timings','questions','readyDomains'].some(key=>!log[key as keyof Observations]||typeof log[key as keyof Observations]!=='object'||Array.isArray(log[key as keyof Observations])))throw Error('备份观察记录格式无效');}
- return Object.fromEntries(['drafts','observations','pagePosition','selectedBookId','pageChars','importedHistory','autoReadingSettings'].filter(key=>metadata[key]!==undefined).map(key=>[key,metadata[key]])) as Partial<ObservationMetadata>;
+ if(metadata.bulkNoticeAcknowledgements!==undefined){const values=metadata.bulkNoticeAcknowledgements;if(!values||typeof values!=='object'||Array.isArray(values)||Object.entries(values).some(([jobId,entry])=>!state.bulkPreparations?.some(job=>job.id===jobId)||!entry||typeof entry!=='object'||Array.isArray(entry)||Object.entries(entry).some(([phase,value])=>phase==='attention'?typeof value!=='string'||!/^(failed|needs-check|disconnected|owner-missing|unknown):\d+(?:\.\d+)?$/.test(value):!['running','complete'].includes(phase)||value!==true)))throw Error('前文导入通知确认记录无效');}
+ return Object.fromEntries(['drafts','observations','pagePosition','selectedBookId','pageChars','importedHistory','autoReadingSettings','bulkNoticeAcknowledgements'].filter(key=>metadata[key]!==undefined).map(key=>[key,metadata[key]])) as Partial<ObservationMetadata>;
 }
 
-export type ObservationMetadata={observations:Observations;drafts?:Record<string,WorkbenchDraft>;pagePosition:number;selectedBookId:string;pageChars:number;importedHistory?:string;autoReadingSettings?:AutoReadingSettings};
+export type ObservationMetadata={observations:Observations;drafts?:Record<string,WorkbenchDraft>;pagePosition:number;selectedBookId:string;pageChars:number;importedHistory?:string;autoReadingSettings?:AutoReadingSettings;bulkNoticeAcknowledgements?:BulkNoticeAcknowledgements};
 /** Captured changes only. Absolute event positions preserve ordering on retry. */
 export type ObservationChanges={
  header:Omit<ObservationMetadata,'observations'|'drafts'>;

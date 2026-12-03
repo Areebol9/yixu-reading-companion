@@ -70,7 +70,7 @@ export class ConversationMessageProjection{
     const changed=new Set<string>();
     const next=new Map<string,unknown[]>();
     for(const chat of state.chats){
-      const before=this.records.get(chat.id),value=[chat.text,chat.bookId,chat.partnerId,chat.sessionId,chat.excluded,chat.presentation,chat.delivery,chat.futureGrant,chat.publication?.status,chat.readingReaction?.status,chat.emojiReactions,chat.sharedChatId];next.set(chat.id,value);
+      const before=this.records.get(chat.id),value=[chat.text,chat.bookId,chat.partnerId,chat.sessionId,chat.excluded,chat.presentation,chat.delivery,chat.futureGrant,chat.publication?.status,chat.readingReaction?.status,chat.emojiReactions,chat.sharedChatId,chat.chatDisplay,chat.presentationReceipt?.visibleRanges];next.set(chat.id,value);
       if(before&&!selected.has(chat.id)&&value.some((item,position)=>item!==before[position])){changed.add(chat.sessionId);const shared=chat.sharedChatId?index.get(chat.sharedChatId):undefined;if(shared)changed.add(shared.sessionId);}
     }
     for(const [id,value]of this.records)if(!next.has(id))changed.add(String(value[3]));

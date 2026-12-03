@@ -31,3 +31,17 @@ export function conversationBodyReferences(state:State,book:Book,chats:readonly 
   }
   return references;
 }
+
+/** A share and its original can prove display of the same words. This does
+ * not identify which panel was open or turn a reply into a share. */
+export function sharedNoteReceipts(state:State,book:Book,chats:readonly Chat[]):Map<string,NonNullable<Chat['presentationReceipt']>>{
+  const receipts=new Map<string,NonNullable<Chat['presentationReceipt']>>();
+  const shares=chats.filter(chat=>!chat.presentation&&chat.paragraphCommentId);
+  if(!shares.length)return receipts;
+  const aliases=conversationAliasIndex(state,book,shares.flatMap(chat=>[chat.id,chat.paragraphCommentId!]));
+  for(const note of state.chats){
+    if(note.sharedChatId&&note.presentationReceipt?.seenAt!==undefined&&aliases.get(note.id)?.has(note.sharedChatId))
+      receipts.set(note.sharedChatId,note.presentationReceipt);
+  }
+  return receipts;
+}

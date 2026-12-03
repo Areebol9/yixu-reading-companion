@@ -5,6 +5,8 @@ export type StructuredChapter = Chapter & { kind?: BookStructureKind; level?: nu
 export type BookStructureCandidate = {
   id: string; start: number; end: number; title: string;
   kind?: BookStructureKind; level?: number; number?: number; accepted: boolean;
+  /** Adjacent alternate caption, retained for inspection; first caption owns the boundary. */
+  alternativeTo?:string;
   /** Only layout accompanies a possible heading; neighbouring prose is not copied. */
   layout: { line: number; blankBefore: boolean; blankAfter: boolean; separatorBefore?: boolean; separatorAfter?: boolean; indent: number; previousLineLength: number; nextLineLength: number };
 };
@@ -16,7 +18,7 @@ export type SelectedBookStructureCandidate = BookStructureCandidate & { parentId
 
 type Heading = BookStructureCandidate & {
   family: string; strength: 'explicit' | 'numbered' | 'special' | 'styled' | 'possible';
-  nonblankBefore: number; scope: number; sequential?: boolean; contentsList?: boolean;
+  nonblankBefore: number; scope: number; sequential?: boolean; contentsList?: boolean; repeatedThrough?:number; repeatedEnd?:number; punctuated?:boolean;
 };
 const numeral = '[零〇一二三四五六七八九十百千万两兩壹贰貳叁參肆伍陆陸柒捌玖拾佰仟\\d]+';
 const chineseHeading = new RegExp(`^(第\\s*(${numeral})\\s*([部卷篇章节回集])|(${numeral})\\s*([部卷篇章节回集]))(.*)$`, 'u');
@@ -51,7 +53,7 @@ function headingNumber(token: string): number | undefined {
   return total + section + digit;
 }
 
-function classify(line: string): Pick<Heading, 'kind' | 'number' | 'family' | 'strength' | 'level'> | undefined {
+function classify(line: string): Pick<Heading, 'kind' | 'number' | 'family' | 'strength' | 'level' | 'punctuated'> | undefined {
   let value = line.normalize('NFKC');
   const markdown = /^(#{1,6})\s+(.+?)(?:\s+#+)?$/u.exec(value);
   if (markdown) value = markdown[2];
@@ -69,8 +71,8 @@ function classify(line: string): Pick<Heading, 'kind' | 'number' | 'family' | 's
       if(/^(?:总结|總結|后记|後記|感言|卷末语|卷末語)$/u.test(suffix.trim()))return{kind:'epilogue',family:'special:epilogue',strength:'special'};
       if(suffix&&!/^[\s:：、.（(—–-]/u.test(suffix))return;
     }
-    if(/[。；;]/u.test(suffix))return;
-    return { kind, number: headingNumber(chinese[2] ?? chinese[4]), family: `zh:${chinese[2] ? 'ordinal' : 'unit'}:${unit}`, strength: chinese[2] ? 'explicit' : 'numbered' };
+    const punctuated=/[。；;]/u.test(suffix);if(punctuated&&!chinese[2])return;
+    return { kind, number: headingNumber(chinese[2] ?? chinese[4]), family: `zh:${chinese[2] ? 'ordinal' : 'unit'}:${unit}`, strength: chinese[2] ? 'explicit' : 'numbered',...(punctuated?{punctuated:true}:{}) };
   }
   const english = englishHeading.exec(value);
   if (english) {
@@ -130,22 +132,41 @@ export function detectBookStructure(title: string, text: string): BookStructureD
   }
   if (pending) pending.layout.blankAfter = true;
 
-  // Adjacent heading-only runs are a printed contents list, rather than two
-  // narrative chapter boundaries. The final entry of the run is excluded too.
-  for (let i = 1; i < headings.length; i++) {
-    const before = headings[i - 1], current = headings[i];
-    if (before.family === current.family && current.number !== undefined && current.nonblankBefore === before.nonblankBefore + 1) before.contentsList = current.contentsList = true;
+  // Some exports print the same heading twice, once as a page heading and
+  // once above the body. Fold only consecutive identical heading lines. Their
+  // source bytes stay intact; a printed contents list still has consecutive
+  // distinct entries and is rejected below.
+  let retained=0,previousBoundary:Heading|undefined;
+  for(const candidate of headings){
+    const previous=previousBoundary,adjacent=previous&&candidate.family===previous.family&&candidate.number!==undefined&&candidate.number===previous.number&&candidate.nonblankBefore===(previous.repeatedThrough??previous.nonblankBefore)+1;
+    if(adjacent&&candidate.title.normalize('NFKC')===previous.title.normalize('NFKC')){
+      previous.repeatedThrough=candidate.nonblankBefore;previous.repeatedEnd=candidate.end;
+      previous.layout.blankAfter=candidate.layout.blankAfter;previous.layout.separatorAfter=candidate.layout.separatorAfter;previous.layout.nextLineLength=candidate.layout.nextLineLength;
+    }else{
+      if(adjacent){previous.repeatedThrough=candidate.nonblankBefore;candidate.alternativeTo=previous.id;}
+      else previousBoundary=candidate;
+      headings[retained++]=candidate;
+    }
+  }
+  headings.length=retained;
+
+  // Distinct consecutive entries form a printed contents list. A nearby
+  // alternate caption for the same chapter cannot create a second boundary.
+  const boundaries=headings.filter(candidate=>!candidate.alternativeTo);
+  for (let i = 1; i < boundaries.length; i++) {
+    const before = boundaries[i - 1], current = boundaries[i];
+    if (before.family === current.family && before.number!==undefined && current.number !== undefined && current.number>before.number && current.nonblankBefore === (before.repeatedThrough??before.nonblankBefore) + 1) before.contentsList = current.contentsList = true;
   }
   const previousByFamily = new Map<string, Heading>();
   for (const candidate of headings) {
-    if (candidate.contentsList || candidate.number === undefined) continue;
+    if (candidate.contentsList || candidate.alternativeTo || candidate.number === undefined) continue;
     const before = previousByFamily.get(candidate.family);
     if (before && (candidate.number === before.number! + 1 || candidate.number === 1 && before.scope !== candidate.scope)) before.sequential = candidate.sequential = true;
     previousByFamily.set(candidate.family, candidate);
   }
   const establishedStyles=new Set(headings.filter(candidate=>candidate.sequential&&!candidate.contentsList).map(candidate=>`${candidate.family}:${candidate.layout.indent}:${candidate.layout.blankBefore}`));
   for (const candidate of headings) {
-    if (candidate.contentsList) continue;
+    if (candidate.contentsList||candidate.alternativeTo||candidate.punctuated&&(candidate.repeatedEnd===undefined||!candidate.sequential)) continue;
     const layout = candidate.layout, isolated = (layout.blankBefore || layout.separatorBefore) && (layout.blankAfter || layout.separatorAfter);
     if (candidate.strength === 'explicit') candidate.accepted = !!candidate.sequential || isolated && candidate.number === 1 || layout.blankBefore&&establishedStyles.has(`${candidate.family}:${layout.indent}:${layout.blankBefore}`);
     else if (candidate.strength === 'numbered') candidate.accepted = !!candidate.sequential && (isolated || candidate.family.startsWith('zh:unit:'));
@@ -178,10 +199,12 @@ export function detectBookStructure(title: string, text: string): BookStructureD
     selected.push({ ...candidate, ...(parent ? { parentId: parent.id } : {}) });
     if (candidate.kind === 'part' || candidate.kind === 'volume' || candidate.kind === 'chapter' || candidate.strength === 'styled') parents.push({ id: candidate.id, rank, level });
   }
-  const uncertain = !accepted.length || headings.some(c => !c.accepted && !c.contentsList && c.strength !== 'possible');
+  const uncertain = !accepted.length || headings.some(c => !c.accepted && !c.contentsList && !c.alternativeTo && c.strength !== 'possible');
+  const chapters=rebuildStructuredChapters(text,selected),repeatedEnds=new Map(accepted.filter(candidate=>candidate.repeatedEnd!==undefined).map(candidate=>[candidate.start,candidate.repeatedEnd!]));
+  for(const chapter of chapters){const end=repeatedEnds.get(chapter.start);if(end!==undefined){let start=end;while(start<chapter.end&&/\s/u.test(text[start]))start++;chapter.contentStart=start;chapter.contentEnd=Math.max(start,chapter.contentEnd??chapter.end);}}
   return {
-    chapters: rebuildStructuredChapters(text, selected),
-    candidates: headings.filter(c => c.strength !== 'possible' || c.layout.blankAfter || c.layout.separatorAfter).map(({ id, start, end, title, kind, level, number, accepted: included, layout }) => ({ id, start, end, title, kind, level, number, accepted: included, layout })),
+    chapters,
+    candidates: headings.filter(c => c.strength !== 'possible' || c.layout.blankAfter || c.layout.separatorAfter).map(({ id, start, end, title, kind, level, number, accepted: included, layout,alternativeTo }) => ({ id, start, end, title, kind, level, number, accepted: included, layout,...(alternativeTo?{alternativeTo}:{}) })),
     ambiguous: uncertain,
     ...(uncertain ? { reason: accepted.length ? 'uncertain-headings' as const : 'no-reliable-headings' as const } : {}),
   };

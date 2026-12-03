@@ -1,9 +1,7 @@
 /// <reference lib="esnext.disposable" />
 import { Context } from '@deepseek-ai/cordis';
-import { Session, SessionId, SessionLogOffset, KNOWN_SESSION_EVENT_TYPES, interruptedTurnClosers, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session';
+import { Session, SessionId, SessionLogOffset, KNOWN_SESSION_EVENT_TYPES, interruptedTurnClosers, type SessionEvent, type SessionHeader, type SessionSeq } from '@deepseek-ai/dsh-session';
 import {createUserMessage} from '@deepseek-ai/dsh-llm';
-import {estimateMessage} from '@deepseek-ai/dsh-token-meter/estimate';
-import {projectCompletedConversationInputs} from '../core/material-input.ts';
 import {currentSessionMessageProjections} from '@deepseek-ai/dsh-session-format-catalog/message-projections';
 import Persistence, { SessionAlreadyExistsError, SessionAlreadyOwnedError, SessionHandleClosedError, SessionPersistenceNotFoundError, SessionReadOnlyError, SessionPersistenceRevision, assertContiguous, assertStoredId, assertVersion, materializeAppendBatch, materializeCreateHeader, validateStoredEvents, type SessionHandle, type SessionAccess } from '@deepseek-ai/dsh-session-persistence';
 import type { AgentSessionSnapshot, AgentSessionStore,NativeSessionReference,NativeCallLink } from '../core/agent-port.ts';
@@ -18,34 +16,38 @@ import type {} from '@deepseek-ai/dsh-compaction';
 
 const requiredProductEvents=['yixu/model-request','yixu/model-response','yixu/model-not-dispatched','yixu/feedback','yixu/reading-check','yixu/terminal-result'] as const;
 const vocabularyOwners=new Set<symbol>(),registeredProductEvents=new Set<string>();
-declare module '@deepseek-ai/dsh-llm'{interface MessageSourceMap{'yixu-runtime':{kind:'yixu-runtime'};'yixu-dialogue-history':{kind:'yixu-dialogue-history';sourceEventSeq:number;completedThrough:number}}}
-
-/** The caller certifies this closed business prefix (no open/unknown owner).
- * Its ended native turns may include earlier errors whose business outcome was
- * subsequently settled. Keep every utterance/error assistant, retire only task
- * material. An unended turn or the current task outside the boundary is kept. */
-function closedPrefixDialoguePlans(events:readonly SessionEvent[],completedThrough:number):Map<number,string>{
-  let turn:number|undefined;const ended=new Set<number>(),inputs:{key:number;text:string;turn:number}[]=[];
-  for(const event of events){if(event.seq>=completedThrough)break;
-    if(event.type==='turn/start')turn=event.data.turn;
-    else if(event.type==='turn/end'){ended.add(event.data.turn);turn=undefined;}
-    else if(event.type==='user/message'&&turn!==undefined&&event.data.source.kind==='yixu-runtime'&&event.data.content.length===1&&event.data.content[0].type==='text')inputs.push({key:event.seq,text:event.data.content[0].text,turn});
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'yixu-runtime':{kind:'yixu-runtime'};
+    'yixu-completed-conversation':{kind:'yixu-completed-conversation';completedThrough:number};
   }
-  return projectCompletedConversationInputs(inputs.filter(input=>ended.has(input.turn)));
 }
-function dialogueHistoryMessage(text:string,seq:number,completedThrough:number){return createUserMessage({source:{kind:'yixu-dialogue-history',sourceEventSeq:seq,completedThrough},content:[{type:'text',text}]});}
-function dialoguePrune(event:SessionEvent){if(event.type!=='user/message')throw Error('会话资料替换目标不是用户材料');const seq=event.seq;return{shadowedRange:{start:seq,end:seq},shadowedSeqs:[seq],shadowedTokenCount:estimateMessage(event.data)};}
 
-/** Model-free, append-only projection. The source event and paid receipt stay
- * immutable; only the current DSH surface exchanges one node at a time. */
-export function projectCompletedConversationSurface(session:Session,completedThrough:number):number{
-  if(!Number.isSafeInteger(completedThrough)||completedThrough<1||completedThrough>session.seq)throw Error('会话资料投影缺少已完成前缀');
-  const plans=closedPrefixDialoguePlans(session.snapshotEvents(),completedThrough);let count=0;
-  for(const seq of [...session.surface.nodes]){const text=plans.get(seq);if(text===undefined)continue;const event=session.eventAt(seq)!;
-    session.append('compaction/prune',dialoguePrune(event));
-    session.append('user/message',dialogueHistoryMessage(text,seq,completedThrough),{surfaceOp:{op:'replace',startSeq:seq,endSeq:seq},sourceEventSeqs:[seq]});count++;
-  }
-  return count;
+function completedConversationReplacement(session:Session,completedThrough:number){
+  const nodes=[...session.surface.nodes];
+  if(session.eventAt(nodes[0])?.type==='system/message')nodes.shift();
+  if(!nodes.length)return;
+  if(nodes.some(seq=>seq>=completedThrough))throw Error('原生会话已有后续模型材料，未退出已完成前缀');
+  const only=nodes.length===1?session.eventAt(nodes[0]):undefined;
+  if(only?.type==='user/message'&&only.data.source.kind==='yixu-completed-conversation')return;
+  return {surfaceOp:{op:'replace' as const,startSeq:nodes[0],endSeq:nodes.at(-1)!},sourceEventSeqs:nodes};
+}
+
+/** The domain supplied this closed prefix and projects real dialogue from
+ * saved chat records for the new turn. Original assistants, arguments,
+ * results and lifecycle events remain in JSONL for inspection and recovery. */
+export function projectCompletedConversationSurface(session:Session,reference:NativeSessionReference):void{
+  const completedThrough=reference.eventCount;
+  if(completedThrough<1||reference.closedEventCount!==completedThrough||completedThrough!==session.seq)throw Error('会话资料投影缺少已完成前缀');
+  if(reference.calls.some(call=>{
+    if(call.notDispatched||call.terminalNoResult)return false;
+    const result=call.resultSeq===undefined?undefined:session.eventAt(call.resultSeq as SessionSeq);
+    return !call.requestId||!(call.purpose==='compaction'?result?.type==='compaction/summary':result?.type==='assistant/message'&&!result.data.interrupted);
+  }))throw Error('原生会话仍有未确认调用，未退出执行历史');
+  const lastTurn=[...session.snapshotEvents()].reverse().find(event=>event.type==='turn/start'||event.type==='turn/end');
+  if(lastTurn?.type!=='turn/end')throw Error('原生会话尚未结束最后一轮');
+  const replacement=completedConversationReplacement(session,completedThrough);
+  if(replacement)session.append('user/message',createUserMessage({source:{kind:'yixu-completed-conversation',completedThrough},content:[]}),replacement);
 }
 /** The official backend owns decoding, recovery and write leases. This layer
  * registers and validates only the application's required receipt events. */
@@ -80,28 +82,18 @@ export function reconcileNativeResumePrefix(session:Session,reference:NativeSess
     return JSON.stringify(event)!==JSON.stringify(generated.type==='session/end-seed'?{...generated,time:event.time}:generated);
   });
   if(!officialOnly){
-    // A crash may leave an already durable dialogue projection after the last
-    // domain watermark. Accept only exact deterministic replacements of a
-    // previously closed prefix, interleaved with official resume markers.
+    // JSONL may have landed the single closed-prefix replacement before the
+    // domain save. Verify the exact range and source identity before adopting it.
     if(reference.closedEventCount!==confirmed)throw Error('原生已确认前缀后有未核实的新事件，原任务保持');
-    const marker=expected.find(event=>event.type==='session/end-seed'),cache=new Map<number,Map<number,string>>();
-    const plan=(boundary:number)=>{let value=cache.get(boundary);if(!value){value=closedPrefixDialoguePlans(events,boundary);cache.set(boundary,value);}return value;};
-    for(let index=0;index<actual.length;index++){
-      const event=actual[index];
-      if(marker&&event.type==='session/end-seed'&&JSON.stringify(event)===JSON.stringify({...marker,seq:event.seq,time:event.time}))continue;
-      if(event.type!=='compaction/prune')throw Error('原生前缀后不是已核会话投影，须核查原回执');
-      const seq=event.data.shadowedRange.start,target=events[seq],next=actual[index+1],source=next?.type==='user/message'?next.data.source:undefined;
-      const boundary=source?.kind==='yixu-dialogue-history'?source.completedThrough:confirmed;
-      if(!Number.isSafeInteger(boundary)||boundary<1||boundary>confirmed||seq>=boundary||target?.type!=='user/message'||JSON.stringify(event.data)!==JSON.stringify(dialoguePrune(target)))throw Error('会话资料投影价格或完成边界不符');
-      const text=plan(boundary).get(seq);if(text===undefined)throw Error('会话资料投影目标不是已完成的宿主材料');
-      if(source?.kind==='yixu-dialogue-history'){
-        const message=dialogueHistoryMessage(text,seq,boundary),expectedData={...message,id:next!.type==='user/message'?next!.data.id:message.id};
-        if(next!.type!=='user/message'||source.sourceEventSeq!==seq||JSON.stringify(next!.data)!==JSON.stringify(expectedData)||JSON.stringify(next!.surfaceOp)!==JSON.stringify({op:'replace',startSeq:seq,endSeq:seq})||JSON.stringify(next!.sourceEventSeqs)!==JSON.stringify([seq]))throw Error('会话资料投影未保留原始交流，拒绝接管');
-        index++;
-      }else if(index+1<actual.length&&actual[index+1].type!=='session/end-seed')throw Error('会话资料投影缺少相邻替换，原任务保持');
-      // A torn final prune is log-only. The next projection will issue a fresh
-      // adjacent pair; it never treats this orphan as a completed replacement.
-    }
+    const event=actual.find(event=>event.type==='user/message');
+    const boundary=event?.data.source.kind==='yixu-completed-conversation'?event.data.source.completedThrough:undefined;
+    const remaining=actual.filter(candidate=>candidate!==event);
+    if(boundary!==confirmed&&boundary!==restored.seq||remaining.length!==expected.length||remaining.some((candidate,index)=>{
+      const generated=expected[index];
+      return generated?.type!=='session/end-seed'||JSON.stringify(candidate)!==JSON.stringify({...generated,seq:candidate.seq,time:candidate.time});
+    }))throw Error('原生前缀后不是已核会话投影，须核查原回执');
+    const replacement=completedConversationReplacement(restored,boundary!);
+    if(!event||!replacement||event.data.content.length!==0||JSON.stringify(event.surfaceOp)!==JSON.stringify(replacement.surfaceOp)||JSON.stringify(event.sourceEventSeqs)!==JSON.stringify(replacement.sourceEventSeqs))throw Error('会话资料投影与已完成前缀不符');
   }
   reference.eventCount=session.seq;
   if(reference.closedEventCount===confirmed)reference.closedEventCount=session.seq;

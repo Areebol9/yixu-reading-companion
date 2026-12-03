@@ -45,8 +45,18 @@ export function precedingReadings(book: Book, readings: Range[], extra: Range[] 
 /** Complete permitted current/previous chapter window. Focus remains separate;
  * holes and ungranted future paragraphs never enter this material. */
 export function recentChapterReadings(book:Book,focus:Range[],extra:Range[]=[]):Range[]{
-  const last=focus.at(-1);if(!last)return[];const current=chapterAt(book,Math.max(last.start,last.end-1)),bodyChapters=book.chapters.filter(c=>chapterContentEnd(book,c)>Math.max(readingStart(book),chapterContentStart(book,c))),at=bodyChapters.findIndex(c=>c.index===current.index),selected=at<0?[current]:bodyChapters.slice(Math.max(0,at-1),at+1);
-  return mergeRanges(selected.flatMap(c=>{const start=Math.max(readingStart(book),chapterContentStart(book,c)),end=chapterContentEnd(book,c);return end>start?readableParts(book,{start,end},extra):[];}));
+  const last=focus.at(-1);
+  if(!last)return [];
+  const current=chapterAt(book,Math.max(last.start,last.end-1)),firstReadable=readingStart(book);
+  const spans:Range[]=[];
+  for(let i=book.chapters.indexOf(current);i>=0&&spans.length<2;i--){
+    const chapter=book.chapters[i];
+    if(chapter.end<=firstReadable)break;
+    const start=Math.max(firstReadable,chapterContentStart(book,chapter)),end=chapterContentEnd(book,chapter);
+    if(end>start)spans.push({start,end});
+    else if(chapter===current)return [];
+  }
+  return mergeRanges(spans.flatMap(span=>readableParts(book,span,extra)));
 }
 /** Remaining part of the same complete recent window, with no character cap. */
 export function sceneNearbyReadings(book:Book,readings:Range[],extra:Range[]=[]):Range[]{

@@ -1,3 +1,4 @@
+import {recoverBulkPreparations} from './bulk-preparation.ts';
 import { evidence, isEvidenceAllowed, reconcileCorrections } from './context.ts';
 import { mergeRanges } from './books.ts';
 import {pruneReadingDrafts,validateReadingDrafts} from './reading-drafts.ts';
@@ -10,6 +11,7 @@ import {validatePublishedViews} from './published-views.ts';
 import {validateMaintenanceDispatchHeaders} from './maintenance-dispatch.ts';
 import {validateAgentSessionHeaders} from './agent-sessions.ts';
 import {validateAgentResponses} from './agent-session-backup.ts';
+import {sanitizePartnerMomentState} from './partner-moment-state.ts';
 
 export type StartupRecovery = { changed: boolean; questions: number; temporaryQuestions: number; unknownCalls: number; interruptedTasks?: number };
 
@@ -17,6 +19,13 @@ export type StartupRecovery = { changed: boolean; questions: number; temporaryQu
 // Reconcile that fact before exposing actions; restarting never issues requests itself.
 export function recoverInterruptedState(state: State): StartupRecovery {
   const result: StartupRecovery = { changed: false, questions: 0, temporaryQuestions: 0, unknownCalls: 0 };
+  // Retire only unreadable values of optional current state.
+  for(const partner of state.partners)if(partner.momentState!==undefined){
+    const moment=sanitizePartnerMomentState(partner.momentState);
+    if(!moment){delete partner.momentState;result.changed=true;}
+    else if(JSON.stringify(moment)!==JSON.stringify(partner.momentState)){partner.momentState=moment;result.changed=true;}
+  }
+  if(recoverBulkPreparations(state))result.changed=true;
   validatePublishedViews(state);
   validateMaintenanceDispatchHeaders(state);
   validateAgentSessionHeaders(state);
@@ -61,8 +70,8 @@ export function recoverInterruptedState(state: State): StartupRecovery {
     const book = state.books.find(b => b.id === chat.bookId);
     const valid = !!book && !chat.excluded && !chat.outdatedBy && !chat.replacedBy && chat.evidence.length > 0 && isEvidenceAllowed(book, chat.evidence);
     const answered = state.chats.some(reply => reply.role === 'assistant' && reply.replyTo === chat.id && reply.bookId === chat.bookId && reply.sessionId === chat.sessionId && !reply.excluded && !reply.outdatedBy);
-    if (valid && answered) chat.delivery = 'answered';
-    else if (valid && !chat.futureGrant) { chat.delivery = 'failed'; result.questions++; }
+    if (valid && answered) { chat.delivery = 'answered'; delete chat.responseFailure; }
+    else if (valid && !chat.futureGrant) { chat.delivery = 'failed'; chat.responseFailure??='上次退出前未能完成这次回答，请查看进度后继续原问题。'; result.questions++; }
     else { chat.delivery = 'stopped'; if (chat.futureGrant) result.temporaryQuestions++; }
     result.changed = true;
   }

@@ -24,6 +24,23 @@ export class ReadingSources {
     }
   }
 
+  /** Register only the exact original carried by this result. */
+  register(book: Book, range: Range, text: string, extra: Range[] = []): string {
+    if (!text || readText(book, range, extra) !== text) throw Error('引用片段与获准原文不一致');
+    return this.remember(book, range, text);
+  }
+
+  private remember(book: Book, span: Range, text: string): string {
+    const key = `${book.id}:${book.version}:${span.start}:${span.end}`;
+    let source = this.byRange.get(key);
+    if (!source) {
+      source = 'p' + this.nextId++;
+      this.byRange.set(key, source);
+      this.passages.set(source, { text, evidence: evidence(book, span) });
+    } else if (this.passages.get(source)?.text !== text) throw Error('同一原文版本的引用片段已变化');
+    return source;
+  }
+
   render(book: Book, range: Range, extra: Range[] = []): string {
     const raw = readText(book, range, extra), parts: string[] = [];
     let offset = 0;
@@ -33,12 +50,7 @@ export class ReadingSources {
       const lineEnd = raw.lastIndexOf('\n', end - 1);
       if (lineEnd > offset + 7) end = lineEnd + 1;
       const span = { start: range.start + offset, end: range.start + end }, text = raw.slice(offset, end);
-      const key = `${book.id}:${book.version}:${span.start}:${span.end}`;
-      let source = this.byRange.get(key);
-      if (!source) {
-        source = 'p' + this.nextId++; this.byRange.set(key, source);
-        this.passages.set(source, { text, evidence: evidence(book, span) });
-      }
+      const source = this.remember(book, span, text);
       parts.push(`【${source}】${text}`); offset = end;
     }
     return parts.join('\n');

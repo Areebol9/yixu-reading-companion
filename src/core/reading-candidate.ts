@@ -30,7 +30,7 @@ function parseReadingJson(text:string):unknown{
   try{return JSON.parse(text);}catch(error){
     if(!(error instanceof SyntaxError))throw error;
     const hasReaction=[...text.matchAll(/"(?:[^"\\]|\\.)*"/g)].some(token=>token[0]==='"reaction"'&&/^\s*:/.test(text.slice(token.index!+token[0].length)));
-    throw new SyntaxError(error.message+'；请保留原有文字，修正JSON字段名、括号及分隔符后沿原任务续交。'+(hasReaction?'reaction只接受一个对象；若要发表多条段评，使用paragraphComments数组，每项含sourceId、quote、text，不在对象内并列无字段名的对象。':'')+'完整原答保持。',{cause:error});
+    throw new SyntaxError(error.message+'；请保留原有文字，修正JSON字段名、括号及分隔符后沿原任务续交。'+(hasReaction?'reaction只接受一个对象，paragraphComments数组位于顶层。只修正已有字段的位置。':'')+'完整原答保持。',{cause:error});
   }
 }
 /** Derive only the two unambiguous reading carrier corrections. No document,
@@ -104,10 +104,10 @@ const equal=(a:unknown,b:unknown):boolean=>{
   if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
   const left=Object.keys(a),right=Object.keys(b);return left.length===right.length&&left.every(key=>Object.hasOwn(b,key)&&equal((a as Record<string,unknown>)[key],(b as Record<string,unknown>)[key]));
 };
-export function resolveReadingCandidate(raw:unknown,previous:ReadingDocumentCandidate|undefined):Record<string,unknown>{
+export function resolveReadingCandidate(raw:unknown,previous:ReadingDocumentCandidate|undefined,strict=false):Record<string,unknown>{
   if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('阅读候选须为JSON对象');
   const value=raw as Record<string,unknown>;
-  if(!Object.hasOwn(value,'candidate'))return readingCandidateContent(structuredClone(value));
+  if(!Object.hasOwn(value,'candidate'))return strict?structuredClone(value):readingCandidateContent(structuredClone(value));
   validateCandidateAmendment(value);
   if(!previous||previous.id!==value.candidate)throw Error('候选编号不属于本任务当前已保存候选；请使用最近反馈中的candidate');
   const result=structuredClone(previous.payload);
@@ -136,5 +136,5 @@ export function resolveReadingCandidate(raw:unknown,previous:ReadingDocumentCand
     result[field]=structuredClone(value[field]);
   }
   if(Array.isArray(previous.payload.documents)&&(!Array.isArray(result.documents)||result.documents.length<previous.payload.documents.length))throw Error('documents不能删除数组项或缩短原候选，既有tN位置须保留');
-  return readingCandidateContent(result);
+  return strict?result:readingCandidateContent(result);
 }
